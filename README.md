@@ -1,6 +1,21 @@
+<p align="left">
+  <img src="src/STLauncher.App/Assets/app-icon-256.png" width="84" alt="ST-Launcher Icon" />
+</p>
+
 # ST-Launcher
 
-Minecraft 启动器（PCL2）风格的 **SillyTavern 多 Profile 原生 Windows 启动器**（`C# .NET 9` + `WPF` 单文件 `.exe`，零第三方 NuGet 依赖）。
+Minecraft 启动器风格的 **SillyTavern 多 Profile 原生 Windows 启动器**（`C# .NET 9` + `WPF` 单文件 `.exe`，零第三方 NuGet 依赖）。
+
+## 新手 3 分钟上手（只有一个酒馆时怎么用）
+
+1. **绑定酒馆本体**：首次打开会弹出 **3 步初始引导**。选中你电脑上现有的 `SillyTavern` 目录（推荐「引用原目录」，不会修改你的原有存档，也不多占磁盘；想便携打包再选「复制一份」）。
+2. **新建第 1 个独立 Profile**：引导第 2 步或主界面点击 **`+ 新建第一个 Profile`** → 填名称（端口自动避开冲突）→ 拓展默认已勾「酒馆助手 + 提示词模板」→ API 选「安全合并」→ 预设可单独选择从哪个档导入 → 按需勾选世界书 / User / 角色卡 → 确认创建。
+3. **无黑框启动 & 日常管理**：
+   - **`02 托管终端`**：类似 Docker Logs 的只读实时控制台，看输出、筛选错误、复制日志、启停实例都在这里。
+   - **`03 批量分发`**：新增预设 / 新 API Key 一键群发给选中或全部 Profile（改前自动备份）。
+   - **`04 差异体检`**：SHA-256 哈希脱敏对比各档 `secrets.json` 新旧与缺失预设，一键补齐。
+   - **`05 归档箱`**：删除的 Profile 默认先安全移入 `_archived/`，随时可恢复。
+   - **随时查看本指南**：点击启动器顶栏右上角 **`?`** 按钮，可打开使用指南或重跑初始引导。
 
 ## 架构设计
 

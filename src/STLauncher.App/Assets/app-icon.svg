@@ -1,0 +1,14 @@
+<svg viewBox="0 0 256 256" xmlns="http://www.w3.org/2000/svg">
+  <!-- 后两层实例叠片 -->
+  <polygon points="56,18 238,18 238,176 212,202 56,202" fill="#181D25" stroke="#363F4F" stroke-width="6"/>
+  <polygon points="36,38 218,38 218,196 192,222 36,222" fill="#12161C" stroke="#4B5568" stroke-width="6"/>
+  <!-- 顶层主实例 -->
+  <polygon points="16,58 198,58 198,208 168,238 16,238" fill="#0A0C0F" stroke="#F6F7F9" stroke-width="7"/>
+  <!-- 顶层右上酸黄运行块 -->
+  <rect x="148" y="58" width="50" height="17" fill="#DCEB28"/>
+  <!-- 粗壮几何 ST 字标 -->
+  <path d="M39,102 H103 V122 H61 V134 H103 V190 H39 V170 H81 V158 H39 Z" fill="#F6F7F9"/>
+  <path d="M113,102 H175 V122 H154 V190 H134 V122 H113 Z" fill="#F6F7F9"/>
+  <!-- 底部终端状态横条 -->
+  <rect x="39" y="206" width="56" height="12" fill="#DCEB28"/>
+</svg>

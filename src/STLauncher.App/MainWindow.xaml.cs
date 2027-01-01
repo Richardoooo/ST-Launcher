@@ -95,6 +95,10 @@ public partial class MainWindow : Window
         {
             RefreshAll();
             _pollTimer.Start();
+            if (!_cfg.OnboardingCompleted || !_runtime.Valid)
+            {
+                OpenOnboarding();
+            }
         };
         Closing += (_, e) =>
         {
@@ -123,10 +127,18 @@ public partial class MainWindow : Window
         menu.Items.Add(new ToolStripSeparator());
         menu.Items.Add("完全退出", null, (_, _) => Dispatcher.Invoke(() => { _exiting = true; Close(); }));
 
+        Icon? trayIco = null;
+        try
+        {
+            var streamInfo = System.Windows.Application.GetResourceStream(new Uri("pack://application:,,,/Assets/app.ico"));
+            if (streamInfo?.Stream is not null) trayIco = new Icon(streamInfo.Stream);
+        }
+        catch { }
+
         _trayIcon = new NotifyIcon
         {
             Text = "ST-Launcher · SillyTavern 启动器",
-            Icon = SystemIcons.Application,
+            Icon = trayIco ?? SystemIcons.Application,
             ContextMenuStrip = menu,
             Visible = true,
         };
@@ -510,6 +522,40 @@ public partial class MainWindow : Window
         barDock.Children.Add(acts);
         bar.Child = barDock;
         MainContentPanel.Children.Add(bar);
+
+        // 上下文新手轻提示：当只有 1 个主实例且用户未隐藏时显示
+        if (_profiles.Count == 1 && !_cfg.HideSingleProfileTip)
+        {
+            var tipBar = new Border
+            {
+                Background = Res("AccentSoftBrush"),
+                BorderBrush = Res("AccentBrightBrush"),
+                BorderThickness = new Thickness(2, 0, 0, 1),
+                Padding = new Thickness(24, 10, 24, 10),
+            };
+            var tipDock = new DockPanel();
+            var tipBtns = new StackPanel { Orientation = Orientation.Horizontal, VerticalAlignment = VerticalAlignment.Center };
+            var newFirstBtn = MakeBtn("+ 新建第一个 Profile", "PrimaryBtn", 0, 14, 5);
+            newFirstBtn.Click += (_, _) => OnOpenWizardClick(this, new RoutedEventArgs());
+            var guideBtn = MakeBtn("使用指南", "BaseBtn", 6, 10, 5);
+            guideBtn.Click += (_, _) => OnHelpClick(this, new RoutedEventArgs());
+            var dismissBtn = MakeBtn("不再提示", "BaseBtn", 6, 10, 5);
+            dismissBtn.Click += (_, _) => { _cfg.HideSingleProfileTip = true; _store.Save(_cfg); RenderActiveView(); };
+            tipBtns.Children.Add(newFirstBtn); tipBtns.Children.Add(guideBtn); tipBtns.Children.Add(dismissBtn);
+            DockPanel.SetDock(tipBtns, Dock.Right);
+            tipDock.Children.Add(tipBtns);
+            tipDock.Children.Add(new TextBlock
+            {
+                Text = "提示 // 当前仅检测到 1 个主实例。建议新建独立 Profile 来隔离不同题材的角色卡、世界书与预设。",
+                VerticalAlignment = VerticalAlignment.Center,
+                FontSize = 12.5,
+                Foreground = Res("TextPrimaryBrush"),
+                TextWrapping = TextWrapping.Wrap,
+                Margin = new Thickness(0, 0, 14, 0),
+            });
+            tipBar.Child = tipDock;
+            MainContentPanel.Children.Add(tipBar);
+        }
 
         // 无缝 6 格账本条（零悬浮卡片，顶部 2px 酸黄选中条）
         var statsGrid = new Grid();
@@ -1547,6 +1593,24 @@ public partial class MainWindow : Window
 
     private void OnRefreshClick(object sender, RoutedEventArgs e) { RefreshAll(); SetStatus("已刷新所有实例与端口状态"); }
     private void OnProfileSearchChanged(object sender, TextChangedEventArgs e) => RenderTopbarAndSidebar();
+
+    private void OpenOnboarding()
+    {
+        var ob = new OnboardingWindow(_store) { Owner = this };
+        ob.ShowDialog();
+        RefreshAll();
+        if (ob.ResultAction == OnboardingAction.OpenNewProfileWizard)
+        {
+            OnOpenWizardClick(this, new RoutedEventArgs());
+        }
+    }
+
+    private void OnHelpClick(object sender, RoutedEventArgs e)
+    {
+        var act = HelpGuideDialog.Show(this);
+        if (act == HelpGuideDialog.HelpAction.RerunOnboarding) OpenOnboarding();
+        else if (act == HelpGuideDialog.HelpAction.OpenNewProfileWizard) OnOpenWizardClick(this, new RoutedEventArgs());
+    }
 
     private void OnOpenWizardClick(object sender, RoutedEventArgs e)
     {

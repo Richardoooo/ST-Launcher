@@ -18,6 +18,8 @@ public sealed class LauncherConfig
     public List<string> DefaultExtensions { get; set; } = ["JS-Slash-Runner", "ST-Prompt-Template"];
     public bool MinimizeToTray { get; set; } = true;
     public string Theme { get; set; } = "graphite"; // "slate" (A 浅色) | "graphite" (C 暗色)
+    public bool OnboardingCompleted { get; set; }
+    public bool HideSingleProfileTip { get; set; }
     public Dictionary<string, ProfileMeta> ProfileMeta { get; set; } = new(StringComparer.OrdinalIgnoreCase);
 }
 

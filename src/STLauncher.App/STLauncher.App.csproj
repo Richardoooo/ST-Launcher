@@ -9,7 +9,12 @@
     <RootNamespace>STLauncher.App</RootNamespace>
     <AssemblyName>ST-Launcher</AssemblyName>
     <ApplicationTitle>ST-Launcher</ApplicationTitle>
+    <ApplicationIcon>Assets\app.ico</ApplicationIcon>
   </PropertyGroup>
+  <ItemGroup>
+    <Resource Include="Assets\app.ico" />
+    <Resource Include="Assets\app-icon-256.png" />
+  </ItemGroup>
   <ItemGroup>
     <ProjectReference Include="..\STLauncher.Core\STLauncher.Core.csproj" />
   </ItemGroup>

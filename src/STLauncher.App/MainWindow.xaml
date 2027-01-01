@@ -3,6 +3,7 @@
         xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
         xmlns:shell="clr-namespace:System.Windows.Shell;assembly=PresentationFramework"
         Title="ST-Launcher · SillyTavern 多实例启动器"
+        Icon="Assets/app.ico"
         Width="1260" Height="800"
         MinWidth="980" MinHeight="640"
         WindowStartupLocation="CenterScreen"
@@ -37,6 +38,8 @@
                                 FontFamily="Cascadia Mono, Consolas" FontSize="11"
                                 BorderThickness="1,0,0,0" Padding="11,0" Height="38" Margin="0"
                                 Click="OnToggleThemeClick" ToolTip="切换 Graphite Signal (暗) / Slate Studio (浅)" />
+                        <Button Content="?" Style="{StaticResource WinCtrlBtn}" FontSize="13.5" FontWeight="SemiBold"
+                                Click="OnHelpClick" ToolTip="使用指南 / 重新运行初始引导" />
                         <Button Content="↻" Style="{StaticResource WinCtrlBtn}" FontSize="14" Click="OnRefreshClick" ToolTip="刷新实例与端口状态" />
                         <Button Content="—" Style="{StaticResource WinCtrlBtn}" Click="OnMinClick" />
                         <Button Content="□" Style="{StaticResource WinCtrlBtn}" Click="OnMaxClick" />
@@ -44,9 +47,8 @@
                     </StackPanel>
 
                     <!-- 左侧品牌 + 版本 + 实时活跃端口 -->
-                    <StackPanel Orientation="Horizontal" VerticalAlignment="Center" Margin="14,0,0,0">
-                        <!-- 标志性酸黄切角方块徽标 -->
-                        <Path Data="M 0,0 L 11,0 L 11,7 L 7,11 L 0,11 Z" Fill="{DynamicResource AccentBrightBrush}" VerticalAlignment="Center" Margin="0,0,9,0" />
+                    <StackPanel Orientation="Horizontal" VerticalAlignment="Center" Margin="12,0,0,0">
+                        <Image Source="Assets/app-icon-256.png" Width="20" Height="20" RenderOptions.BitmapScalingMode="HighQuality" VerticalAlignment="Center" Margin="0,0,9,0" />
                         <TextBlock Text="ST-Launcher" FontSize="13" FontWeight="Bold" VerticalAlignment="Center" />
                         <TextBlock x:Name="TxtStVersion" Text="// v—" FontFamily="Cascadia Mono, Consolas" FontSize="11.5"
                                    Foreground="{DynamicResource TextMutedBrush}" VerticalAlignment="Center" Margin="10,0,16,0" />
