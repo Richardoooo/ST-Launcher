@@ -1552,7 +1552,7 @@ public partial class MainWindow : Window
                 if (p.Runtime.Running) break;
             }
             _startingIds.Remove(p.Id);
-            if (p.Runtime.Running) { SetStatus($"{p.DisplayName} 已上线 :{p.Runtime.ActivePort}"); ProcessManager.OpenBrowser(p.Runtime.Url); }
+            if (p.Runtime.Running) { SetStatus($"{p.DisplayName} 已上线 :{p.Runtime.ActivePort}"); }
             else SetStatus($"{p.DisplayName} 已拉起，可在「02 托管终端」查看输出");
             RenderActiveView();
         }
@@ -1653,7 +1653,7 @@ public partial class MainWindow : Window
         {
             (NavSettings, "01", "先接入你的 SillyTavern 本体", "如果你只有一个酒馆，先点这里选择现有的 SillyTavern 目录（推荐引用模式，不改原存档、不占额外空间）。", "right"),
             (BtnNewProfile, "02", "在这里新建第 1 个独立 Profile", "新 Profile 与主档共用同一个引擎，但角色卡、世界书、预设与聊天完全隔离；端口会自动避开冲突，拓展默认勾选酒馆助手 + 提示词模板。", "right"),
-            (_tourLaunchTarget, "03", "一键启动当前实例", "点击启动按钮，会在后台无黑框拉起 SillyTavern，就绪后自动打开浏览器。", "below-left"),
+            (_tourLaunchTarget, "03", "一键启动当前实例", "点击启动按钮，会在后台无黑框拉起 SillyTavern；酒馆自身就绪后会自动打开页面，也可随时点「打开酒馆 ↗」重新打开。", "below-left"),
             (NavConsole, "04", "托管终端", "启动后的 STDOUT / STDERR / 退出码都会实时汇聚到这里，支持关键字搜索、仅看错误与一键复制。", "right"),
             (BtnHelp, "05", "随时重播引导与使用指南", "以后想往所有 Profile 群发预设或新 API Key，去「03 批量分发」；随时点右上角「?」可再次播放引导。", "below-left"),
         };

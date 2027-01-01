@@ -297,7 +297,7 @@ public partial class NewProfileWizardWindow : Window
         };
         p.Children.Add(summary);
 
-        var launchChk = new CheckBox { Content = "创建完成后立即启动并打开浏览器", IsChecked = _launchAfter, FontWeight = FontWeights.SemiBold };
+        var launchChk = new CheckBox { Content = "创建完成后立即启动实例", IsChecked = _launchAfter, FontWeight = FontWeights.SemiBold };
         launchChk.Checked += (_, _) => _launchAfter = true;
         launchChk.Unchecked += (_, _) => _launchAfter = false;
         p.Children.Add(launchChk);
