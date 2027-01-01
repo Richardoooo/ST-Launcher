@@ -81,6 +81,10 @@ public partial class MainWindow : Window
     private string _diffTargetId = string.Empty;
     private ProfileDiff? _lastDiff;
 
+    // 聚光灯箭头引导（Spotlight Tour）状态
+    private int _tourStep = -1;
+    private FrameworkElement? _tourLaunchTarget;
+
     public MainWindow()
     {
         InitializeComponent();
@@ -91,13 +95,14 @@ public partial class MainWindow : Window
         _pollTimer.Tick += (_, _) => RefreshRuntimeOnly();
 
         SourceInitialized += (_, _) => ThemeManager.ApplySmallWindowCorners(this);
+        SizeChanged += (_, _) => { if (_tourStep >= 0) RenderTourStep(); };
         Loaded += (_, _) =>
         {
             RefreshAll();
             _pollTimer.Start();
-            if (!_cfg.OnboardingCompleted || !_runtime.Valid)
+            if (!_cfg.OnboardingCompleted)
             {
-                OpenOnboarding();
+                Dispatcher.BeginInvoke(DispatcherPriority.ApplicationIdle, () => StartGuidedTour());
             }
         };
         Closing += (_, e) =>
@@ -398,11 +403,13 @@ public partial class MainWindow : Window
         heroInner.Children.Add(cornerL);
 
         var topDock = new DockPanel();
+        _tourLaunchTarget = null;
         var cta = new StackPanel { Orientation = Orientation.Horizontal, VerticalAlignment = VerticalAlignment.Center };
         if (p.Runtime.Running)
         {
             var openBtn = MakeBtn("打开酒馆 ↗", "PrimaryBtn", 0, 20, 9);
             openBtn.Click += (_, _) => SafeRun(() => ProcessManager.OpenBrowser(p.Runtime.Url));
+            _tourLaunchTarget = openBtn;
             var consBtn = MakeBtn("终端", "BaseBtn", 8, 14, 9);
             consBtn.Click += (_, _) => { _consoleProfileId = p.Id; _activeView = "console"; RenderTopbarAndSidebar(); RenderActiveView(); };
             var restartBtn = MakeBtn("重启", "BaseBtn", 6, 14, 9);
@@ -417,6 +424,7 @@ public partial class MainWindow : Window
             var startBtn = MakeBtn(isStarting ? "启动中…" : "启动实例", "PrimaryBtn", 0, 26, 10);
             startBtn.IsEnabled = !isStarting;
             startBtn.Click += async (_, _) => await StartProfileAsync(p);
+            _tourLaunchTarget = startBtn;
             cta.Children.Add(startBtn);
         }
         DockPanel.SetDock(cta, Dock.Right);
@@ -1608,8 +1616,242 @@ public partial class MainWindow : Window
     private void OnHelpClick(object sender, RoutedEventArgs e)
     {
         var act = HelpGuideDialog.Show(this);
-        if (act == HelpGuideDialog.HelpAction.RerunOnboarding) OpenOnboarding();
+        if (act == HelpGuideDialog.HelpAction.RerunOnboarding) StartGuidedTour();
         else if (act == HelpGuideDialog.HelpAction.OpenNewProfileWizard) OnOpenWizardClick(this, new RoutedEventArgs());
+    }
+
+    // ==================== 聚光灯箭头引导引擎（Spotlight Guided Tour） ====================
+
+    private void StartGuidedTour()
+    {
+        _activeView = "instances";
+        RenderTopbarAndSidebar();
+        RenderActiveView();
+        _tourStep = 0;
+        TourOverlayCanvas.Visibility = Visibility.Visible;
+        Dispatcher.BeginInvoke(DispatcherPriority.Loaded, RenderTourStep);
+    }
+
+    private void EndGuidedTour(bool markCompleted = true)
+    {
+        _tourStep = -1;
+        TourOverlayCanvas.Visibility = Visibility.Collapsed;
+        TourOverlayCanvas.Children.Clear();
+        if (markCompleted)
+        {
+            _cfg.OnboardingCompleted = true;
+            _store.Save(_cfg);
+        }
+    }
+
+    private void RenderTourStep()
+    {
+        if (_tourStep < 0) return;
+        TourOverlayCanvas.Children.Clear();
+
+        var steps = new List<(FrameworkElement? Target, string StepNo, string Title, string Body, string PreferSide)>
+        {
+            (NavSettings, "01", "先接入你的 SillyTavern 本体", "如果你只有一个酒馆，先点这里选择现有的 SillyTavern 目录（推荐引用模式，不改原存档、不占额外空间）。", "right"),
+            (BtnNewProfile, "02", "在这里新建第 1 个独立 Profile", "新 Profile 与主档共用同一个引擎，但角色卡、世界书、预设与聊天完全隔离；端口会自动避开冲突，拓展默认勾选酒馆助手 + 提示词模板。", "right"),
+            (_tourLaunchTarget, "03", "一键启动当前实例", "点击这个斜切角按钮，会在后台无黑框拉起 SillyTavern，就绪后自动帮你打开浏览器。", "below-left"),
+            (NavConsole, "04", "托管终端（Docker Logs 风格）", "启动后的 STDOUT / STDERR / 退出码都会实时汇聚到这里，支持关键字搜索、仅看错误与一键复制。", "right"),
+            (BtnHelp, "05", "随时重播引导与使用指南", "以后想往所有 Profile 群发预设或新 API Key，去「03 批量分发」就行；随时点右上角「?」可以再次播放本箭头引导。", "below-left"),
+        };
+
+        if (_tourStep >= steps.Count) { EndGuidedTour(); return; }
+        var s = steps[_tourStep];
+        var w = RootLayoutGrid.ActualWidth;
+        var h = RootLayoutGrid.ActualHeight;
+        if (w <= 0 || h <= 0) return;
+
+        // 1. 计算目标控件在 RootLayoutGrid 中的精准边界
+        Rect hole = new Rect(0, 0, 0, 0);
+        var hasTarget = s.Target is not null && s.Target.IsVisible && s.Target.ActualWidth > 0 && s.Target.ActualHeight > 0;
+        if (hasTarget)
+        {
+            var pt = s.Target!.TransformToAncestor(RootLayoutGrid).Transform(new System.Windows.Point(0, 0));
+            const double pad = 5;
+            hole = new Rect(
+                Math.Max(2, pt.X - pad),
+                Math.Max(2, pt.Y - pad),
+                Math.Min(w - 4, s.Target.ActualWidth + pad * 2),
+                Math.Min(h - 4, s.Target.ActualHeight + pad * 2));
+        }
+
+        // 2. 半透明聚光灯镂空遮罩
+        Geometry maskGeo = hasTarget
+            ? new CombinedGeometry(GeometryCombineMode.Exclude, new RectangleGeometry(new Rect(0, 0, w, h)), new RectangleGeometry(hole))
+            : new RectangleGeometry(new Rect(0, 0, w, h));
+        TourOverlayCanvas.Children.Add(new System.Windows.Shapes.Path
+        {
+            Data = maskGeo,
+            Fill = Dialogs.BrushFromHex("#A805070A"),
+        });
+
+        // 3. 高亮酸黄 2px 直角框
+        var accent = Dialogs.BrushFromHex("#E1F033");
+        if (hasTarget)
+        {
+            var ring = new Rectangle
+            {
+                Width = hole.Width,
+                Height = hole.Height,
+                Stroke = accent,
+                StrokeThickness = 2,
+                Fill = Brushes.Transparent,
+            };
+            Canvas.SetLeft(ring, hole.X);
+            Canvas.SetTop(ring, hole.Y);
+            TourOverlayCanvas.Children.Add(ring);
+        }
+
+        // 4. 说明浮标卡片（统一硬朗深色，在浅色主题下也有极强对比度）
+        const double cardW = 340;
+        const double cardH = 166;
+        var card = new Border
+        {
+            Width = cardW,
+            Background = Dialogs.BrushFromHex("#12161D"),
+            BorderBrush = Dialogs.BrushFromHex("#3A4352"),
+            BorderThickness = new Thickness(1),
+            Padding = new Thickness(18, 15, 18, 14),
+        };
+        var inner = new StackPanel();
+        inner.Children.Add(new DockPanel
+        {
+            Margin = new Thickness(0, 0, 0, 8),
+            Children =
+            {
+                new TextBlock { Text = $"{s.StepNo} / {steps.Count:D2}", FontFamily = new System.Windows.Media.FontFamily("Cascadia Mono, Consolas"), FontSize = 11.5, Foreground = accent, FontWeight = FontWeights.SemiBold }.Apply(el => DockPanel.SetDock(el, Dock.Right)),
+                new TextBlock { Text = s.Title, FontSize = 14.5, FontWeight = FontWeights.Bold, Foreground = Dialogs.BrushFromHex("#F6F7F9") },
+            }
+        });
+        inner.Children.Add(new TextBlock
+        {
+            Text = s.Body,
+            TextWrapping = TextWrapping.Wrap,
+            FontSize = 12.5,
+            LineHeight = 19,
+            Foreground = Dialogs.BrushFromHex("#C2CAD6"),
+            Margin = new Thickness(0, 0, 0, 14),
+        });
+
+        var footer = new DockPanel();
+        var skipBtn = new Button
+        {
+            Content = "跳过引导",
+            Background = Brushes.Transparent,
+            Foreground = Dialogs.BrushFromHex("#8994A6"),
+            BorderBrush = Dialogs.BrushFromHex("#313A49"),
+            BorderThickness = new Thickness(1),
+            Padding = new Thickness(10, 5, 10, 5),
+            FontSize = 12,
+            FocusVisualStyle = null,
+            Cursor = System.Windows.Input.Cursors.Hand,
+        };
+        skipBtn.Click += (_, _) => EndGuidedTour(true);
+        footer.Children.Add(skipBtn);
+
+        var navRight = new StackPanel { Orientation = Orientation.Horizontal, HorizontalAlignment = System.Windows.HorizontalAlignment.Right };
+        if (_tourStep > 0)
+        {
+            var prevBtn = new Button
+            {
+                Content = "← 上一步",
+                Background = Dialogs.BrushFromHex("#1A2029"),
+                Foreground = Dialogs.BrushFromHex("#E6EAF0"),
+                BorderBrush = Dialogs.BrushFromHex("#3A4352"),
+                BorderThickness = new Thickness(1),
+                Padding = new Thickness(11, 5, 11, 5),
+                Margin = new Thickness(0, 0, 10, 0),
+                FontSize = 12,
+                FocusVisualStyle = null,
+                Cursor = System.Windows.Input.Cursors.Hand,
+            };
+            prevBtn.Click += (_, _) => { _tourStep--; RenderTourStep(); };
+            navRight.Children.Add(prevBtn);
+        }
+        var isLast = _tourStep == steps.Count - 1;
+        var nextBtn = new Button
+        {
+            Content = isLast ? "完成引导" : "下一步 →",
+            Background = accent,
+            Foreground = Dialogs.BrushFromHex("#0A0C0F"),
+            BorderThickness = new Thickness(0),
+            Padding = new Thickness(14, 5, 14, 5),
+            FontSize = 12,
+            FontWeight = FontWeights.Bold,
+            FocusVisualStyle = null,
+            Cursor = System.Windows.Input.Cursors.Hand,
+        };
+        nextBtn.Click += (_, _) =>
+        {
+            if (isLast) EndGuidedTour(true);
+            else { _tourStep++; RenderTourStep(); }
+        };
+        navRight.Children.Add(nextBtn);
+        footer.Children.Add(navRight);
+        inner.Children.Add(footer);
+
+        // 左侧 2px 酸黄竖条包裹
+        var cardWrap = new Grid();
+        cardWrap.Children.Add(card);
+        cardWrap.Children.Add(new Rectangle { Width = 3, Fill = accent, HorizontalAlignment = System.Windows.HorizontalAlignment.Left });
+        card.Child = inner;
+
+        // 5. 计算浮标卡片坐标 + 折线箭头指向目标
+        double cardX = (w - cardW) / 2;
+        double cardY = (h - cardH) / 2;
+        if (hasTarget)
+        {
+            if (s.PreferSide == "right")
+            {
+                cardX = Math.Min(w - cardW - 24, hole.Right + 56);
+                cardY = Math.Clamp(hole.Y - 12, 54, h - cardH - 36);
+                DrawTourArrow(new System.Windows.Point(cardX, cardY + 26), new System.Windows.Point(hole.Right + 4, hole.Y + hole.Height / 2), accent);
+            }
+            else
+            {
+                cardX = Math.Clamp(hole.Right - cardW - 28, 24, w - cardW - 24);
+                cardY = Math.Min(h - cardH - 36, hole.Bottom + 54);
+                var arrowStart = new System.Windows.Point(Math.Clamp(hole.X + hole.Width / 2, cardX + 30, cardX + cardW - 30), cardY);
+                var arrowEnd = new System.Windows.Point(hole.X + hole.Width / 2, hole.Bottom + 4);
+                DrawTourArrow(arrowStart, arrowEnd, accent);
+            }
+        }
+
+        Canvas.SetLeft(cardWrap, cardX);
+        Canvas.SetTop(cardWrap, cardY);
+        TourOverlayCanvas.Children.Add(cardWrap);
+    }
+
+    private void DrawTourArrow(System.Windows.Point from, System.Windows.Point to, Brush brush)
+    {
+        // 折线引导杆
+        var mid = Math.Abs(from.Y - to.Y) < Math.Abs(from.X - to.X)
+            ? new System.Windows.Point((from.X + to.X) / 2, to.Y)
+            : new System.Windows.Point(to.X, (from.Y + to.Y) / 2);
+
+        TourOverlayCanvas.Children.Add(new Polyline
+        {
+            Points = [from, mid, to],
+            Stroke = brush,
+            StrokeThickness = 2,
+        });
+
+        // 终点方向三角形箭头
+        var dx = to.X - mid.X;
+        var dy = to.Y - mid.Y;
+        var len = Math.Sqrt(dx * dx + dy * dy);
+        if (len < 1) return;
+        dx /= len; dy /= len;
+        var px = -dy; var py = dx;
+        const double headLen = 10;
+        const double headW = 6;
+        var p1 = to;
+        var p2 = new System.Windows.Point(to.X - dx * headLen + px * headW, to.Y - dy * headLen + py * headW);
+        var p3 = new System.Windows.Point(to.X - dx * headLen - px * headW, to.Y - dy * headLen - py * headW);
+        TourOverlayCanvas.Children.Add(new Polygon { Points = [p1, p2, p3], Fill = brush });
     }
 
     private void OnOpenWizardClick(object sender, RoutedEventArgs e)

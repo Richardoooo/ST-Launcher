@@ -22,7 +22,8 @@
     </shell:WindowChrome.WindowChrome>
 
     <Border BorderBrush="{DynamicResource BorderBrushSubtle}" BorderThickness="1">
-        <Grid>
+        <Grid x:Name="RootLayoutGrid">
+            <Grid>
             <Grid.RowDefinitions>
                 <RowDefinition Height="38" />
                 <RowDefinition Height="*" />
@@ -38,8 +39,8 @@
                                 FontFamily="Cascadia Mono, Consolas" FontSize="11"
                                 BorderThickness="1,0,0,0" Padding="11,0" Height="38" Margin="0"
                                 Click="OnToggleThemeClick" ToolTip="切换 Graphite Signal (暗) / Slate Studio (浅)" />
-                        <Button Content="?" Style="{StaticResource WinCtrlBtn}" FontSize="13.5" FontWeight="SemiBold"
-                                Click="OnHelpClick" ToolTip="使用指南 / 重新运行初始引导" />
+                        <Button x:Name="BtnHelp" Content="?" Style="{StaticResource WinCtrlBtn}" FontSize="13.5" FontWeight="SemiBold"
+                                Click="OnHelpClick" ToolTip="使用指南 / 播放箭头引导" />
                         <Button Content="↻" Style="{StaticResource WinCtrlBtn}" FontSize="14" Click="OnRefreshClick" ToolTip="刷新实例与端口状态" />
                         <Button Content="—" Style="{StaticResource WinCtrlBtn}" Click="OnMinClick" />
                         <Button Content="□" Style="{StaticResource WinCtrlBtn}" Click="OnMaxClick" />
@@ -110,7 +111,7 @@
                         <!-- 实例列表头 -->
                         <Border DockPanel.Dock="Top" BorderBrush="{DynamicResource BorderBrushSubtle}" BorderThickness="0,1,0,1" Padding="14,9">
                             <DockPanel>
-                                <Button DockPanel.Dock="Right" Content="+ 新建" Style="{StaticResource BaseBtn}"
+                                <Button x:Name="BtnNewProfile" DockPanel.Dock="Right" Content="+ 新建" Style="{StaticResource BaseBtn}"
                                         Padding="8,2" FontSize="11.5" BorderBrush="{DynamicResource AccentBrush}"
                                         Click="OnOpenWizardClick" />
                                 <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
@@ -148,6 +149,10 @@
                     <TextBlock x:Name="TxtStatusBar" Text="READY // 就绪" FontFamily="Cascadia Mono, Consolas" FontSize="11" Foreground="{DynamicResource TextSubBrush}" />
                 </DockPanel>
             </Border>
+            </Grid>
+
+            <!-- 聚光灯箭头引导覆盖层（Coachmark / Spotlight Guided Tour） -->
+            <Canvas x:Name="TourOverlayCanvas" Visibility="Collapsed" IsHitTestVisible="True" ClipToBounds="True" />
         </Grid>
     </Border>
 </Window>

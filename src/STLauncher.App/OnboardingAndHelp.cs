@@ -114,14 +114,14 @@ public sealed class OnboardingWindow : Window
 
         // Footer
         _btnPrev.Style = (Style)FindResource("BaseBtn");
-        _btnPrev.Margin = new Thickness(0, 0, 8, 0);
+        _btnPrev.Margin = new Thickness(0, 0, 10, 0);
         _btnPrev.Click += (_, _) => { if (_step > 0) { _step--; Render(); } };
 
         _btnNext.Style = (Style)FindResource("PrimaryBtn");
         _btnNext.Click += (_, _) => OnNext();
 
         _btnLaunchWizard.Style = (Style)FindResource("PrimaryBtn");
-        _btnLaunchWizard.Margin = new Thickness(0, 0, 8, 0);
+        _btnLaunchWizard.Margin = new Thickness(0, 0, 10, 0);
         _btnLaunchWizard.Click += (_, _) =>
         {
             MarkCompleted();
@@ -144,8 +144,8 @@ public sealed class OnboardingWindow : Window
 
         var rightBtns = new StackPanel { Orientation = Orientation.Horizontal, HorizontalAlignment = System.Windows.HorizontalAlignment.Right };
         rightBtns.Children.Add(_btnPrev);
-        rightBtns.Children.Add(_btnNext);
         rightBtns.Children.Add(_btnLaunchWizard);
+        rightBtns.Children.Add(_btnNext);
         rightBtns.Children.Add(_btnFinish);
 
         var footerDock = new DockPanel();
@@ -224,6 +224,9 @@ public sealed class OnboardingWindow : Window
         _btnNext.Visibility = _step < 2 ? Visibility.Visible : Visibility.Collapsed;
         _btnLaunchWizard.Visibility = _step == 1 ? Visibility.Visible : Visibility.Collapsed;
         _btnFinish.Visibility = _step == 2 ? Visibility.Visible : Visibility.Collapsed;
+        // 第 2 步以「立即新建第一个 Profile →」为主按钮，「下一步 →」降级为线框次按钮，避免两个大白块贴一起！
+        _btnNext.Style = (Style)FindResource(_step == 1 ? "BaseBtn" : "PrimaryBtn");
+        _btnNext.Margin = new Thickness(0);
 
         _body.Children.Clear();
         if (_step == 0) RenderStep1();
@@ -478,7 +481,7 @@ public static class HelpGuideDialog
         grid.Children.Add(scroll);
 
         var footerDock = new DockPanel();
-        var rerunBtn = new Button { Content = "重新运行初始引导", Style = (Style)System.Windows.Application.Current.Resources["BaseBtn"] };
+        var rerunBtn = new Button { Content = "▶ 播放箭头引导", Style = (Style)System.Windows.Application.Current.Resources["CyanBtn"] };
         rerunBtn.Click += (_, _) => { action = HelpAction.RerunOnboarding; win.Close(); };
         var newBtn = new Button { Content = "+ 新建 Profile", Style = (Style)System.Windows.Application.Current.Resources["PrimaryBtn"], Margin = new Thickness(0, 0, 8, 0), Padding = new Thickness(16, 6, 16, 6) };
         newBtn.Click += (_, _) => { action = HelpAction.OpenNewProfileWizard; win.Close(); };
