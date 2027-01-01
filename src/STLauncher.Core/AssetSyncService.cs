@@ -64,9 +64,9 @@ public sealed class AssetSyncService
         var cfgPath = Path.Combine(profileDir, "config.yaml");
         File.WriteAllText(cfgPath, YamlConfigHelper.Patch(templateText, dataRoot.Replace('\\', '/'), port, false, true));
 
-        // 顺手生成双击启动 .bat
+        // 顺手生成双击启动 .bat（无 BOM UTF-8，避免 cmd 报错）
         var displayName = req.Name.Trim();
-        File.WriteAllText(Path.Combine(profileDir, $"启动{id}档.bat"), BuildLaunchBat(displayName, port, stDir, cfgPath, false));
+        File.WriteAllText(Path.Combine(profileDir, $"启动{id}档.bat"), BuildLaunchBat(displayName, port, stDir, cfgPath, false), new UTF8Encoding(false));
 
         var srcSettings = StScanner.ReadJsonObject(Path.Combine(source.UserDir, "settings.json")) ?? new JsonObject();
         var srcSecrets = StScanner.ReadJsonObject(Path.Combine(source.UserDir, "secrets.json")) ?? new JsonObject();
@@ -180,7 +180,7 @@ public sealed class AssetSyncService
                 : "dataRoot: ./data\nport: 8000\nlisten: false\n");
         var destCfgPath = Path.Combine(destDir, "config.yaml");
         File.WriteAllText(destCfgPath, YamlConfigHelper.Patch(cfgTemplate, destDataRoot.Replace('\\', '/'), finalPort, false));
-        File.WriteAllText(Path.Combine(destDir, $"启动{id}档.bat"), BuildLaunchBat(newName, finalPort, stDir, destCfgPath, false));
+        File.WriteAllText(Path.Combine(destDir, $"启动{id}档.bat"), BuildLaunchBat(newName, finalPort, stDir, destCfgPath, false), new UTF8Encoding(false));
 
         cfg.ProfileMeta[id] = new ProfileMeta { DisplayName = newName.Trim(), Note = $"克隆自 {src.DisplayName}", Color = "#a78bfa" };
         _store.Save(cfg);
@@ -208,7 +208,7 @@ public sealed class AssetSyncService
                 BackupFiles(profile.UserDir, profile.ConfigPath, ["config.yaml"], "port-edit");
             File.WriteAllText(profile.ConfigPath, YamlConfigHelper.Patch(raw, port: port.Value));
             if (!profile.IsMain)
-                File.WriteAllText(Path.Combine(profile.ProfileDir, $"启动{profile.Id}档.bat"), BuildLaunchBat(displayName ?? profile.DisplayName, port.Value, stDir, profile.ConfigPath, false));
+                File.WriteAllText(Path.Combine(profile.ProfileDir, $"启动{profile.Id}档.bat"), BuildLaunchBat(displayName ?? profile.DisplayName, port.Value, stDir, profile.ConfigPath, false), new UTF8Encoding(false));
         }
 
         if (disabledExtensions is not null)
@@ -316,7 +316,7 @@ public sealed class AssetSyncService
         if (File.Exists(cfgPath))
         {
             File.WriteAllText(cfgPath, YamlConfigHelper.Patch(File.ReadAllText(cfgPath), Path.Combine(destDir, "data").Replace('\\', '/'), nextPort));
-            File.WriteAllText(Path.Combine(destDir, $"启动{nextId}档.bat"), BuildLaunchBat(nextId, nextPort, stDir, cfgPath, false));
+            File.WriteAllText(Path.Combine(destDir, $"启动{nextId}档.bat"), BuildLaunchBat(nextId, nextPort, stDir, cfgPath, false), new UTF8Encoding(false));
         }
 
         cfg.ProfileMeta[nextId] = new ProfileMeta { DisplayName = nextId, Note = $"恢复自 {safe}", Color = "#38bdf8" };
@@ -740,7 +740,7 @@ public sealed class AssetSyncService
         var p = StScanner.FindProfile(_store, cfg, profileId) ?? throw new InvalidOperationException($"未找到 Profile: {profileId}");
         var fileName = p.IsMain ? "启动SillyTavern主档.bat" : $"启动{p.Id}档.bat";
         var path = Path.Combine(p.ProfileDir, fileName);
-        File.WriteAllText(path, BuildLaunchBat(p.DisplayName, p.Port, stDir, p.ConfigPath, p.IsMain));
+        File.WriteAllText(path, BuildLaunchBat(p.DisplayName, p.Port, stDir, p.ConfigPath, p.IsMain), new UTF8Encoding(false));
         return path;
     }
 

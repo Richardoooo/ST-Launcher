@@ -273,6 +273,8 @@ public sealed partial class ProcessManager
             RedirectStandardOutput = true,
             RedirectStandardError = true,
             RedirectStandardInput = true,
+            StandardOutputEncoding = System.Text.Encoding.UTF8,
+            StandardErrorEncoding = System.Text.Encoding.UTF8,
         };
         startInfo.Environment["NODE_ENV"] = "production";
         startInfo.Environment["NO_COLOR"] = "1";
@@ -402,11 +404,12 @@ public sealed partial class ProcessManager
         try
         {
             var psi = new ProcessStartInfo("powershell.exe",
-                "-NoProfile -NonInteractive -Command \"@(Get-CimInstance Win32_Process -Filter \\\"Name='node.exe'\\\" | Select-Object ProcessId, CommandLine) | ConvertTo-Json -Compress\"")
+                "-NoProfile -NonInteractive -Command \"[Console]::OutputEncoding=[System.Text.Encoding]::UTF8; @(Get-CimInstance Win32_Process -Filter \\\"Name='node.exe'\\\" | Select-Object ProcessId, CommandLine) | ConvertTo-Json -Compress\"")
             {
                 UseShellExecute = false,
                 CreateNoWindow = true,
                 RedirectStandardOutput = true,
+                StandardOutputEncoding = System.Text.Encoding.UTF8,
             };
             using var proc = Process.Start(psi);
             if (proc is null) return;
