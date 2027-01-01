@@ -695,67 +695,118 @@ public partial class MainWindow : Window
                     }
                     else
                     {
-                        if (ext.Scope == "user")
+                        if (ext.Scope == "user" && ext.IsJunction)
                         {
-                            if (ext.IsJunction)
+                            var unlinkCopyBtn = MakeBtn("断开为独立", "BaseBtn", 0, 9, 3);
+                            unlinkCopyBtn.FontSize = 11.5;
+                            unlinkCopyBtn.ToolTip = "断开目录联接并复制成独立副本，用于固定当前版本";
+                            unlinkCopyBtn.Click += (_, _) =>
                             {
-                                var unlinkCopyBtn = MakeBtn("断开为独立", "BaseBtn", 0, 9, 3);
-                                unlinkCopyBtn.FontSize = 11.5;
-                                unlinkCopyBtn.ToolTip = "断开目录联接并复制成独立副本，用于固定当前版本";
-                                unlinkCopyBtn.Click += (_, _) =>
-                                {
-                                    if (MessageBox.Show(this, $"确认将「{ext.DisplayName}」断开目录联接并复制为独立副本？\n之后更新源目录不会影响此档案。", "断开联接", MessageBoxButton.YesNo, MessageBoxImage.Question) != MessageBoxResult.Yes) return;
-                                    SafeRun(() => { var msg = _svc.UnlinkExtensionToCopy(p.Id, ext.Id); SetStatus(msg); RenderActiveView(); });
-                                };
-                                var rmLinkBtn = MakeBtn("移除联接", "DangerBtn", 6, 9, 3);
-                                rmLinkBtn.FontSize = 11.5;
-                                rmLinkBtn.Margin = new Thickness(6, 0, 10, 0);
-                                rmLinkBtn.ToolTip = "仅删除联接快捷入口，不会删除源插件目录";
-                                rmLinkBtn.Click += (_, _) =>
-                                {
-                                    if (MessageBox.Show(this, $"确认移除「{ext.DisplayName}」的目录联接？\n源目录数据不会被删除。", "移除联接", MessageBoxButton.YesNo, MessageBoxImage.Question) != MessageBoxResult.Yes) return;
-                                    SafeRun(() => { var msg = _svc.RemoveUserExtensionOverride(p.Id, ext.Id); SetStatus(msg); RenderActiveView(); });
-                                };
-                                rightArea.Children.Add(unlinkCopyBtn);
-                                rightArea.Children.Add(rmLinkBtn);
-                            }
-                            else if (ext.ShadowsGlobal)
+                                if (MessageBox.Show(this, $"确认将「{ext.DisplayName}」断开目录联接并复制为独立副本？\n之后更新源目录不会影响此档案。", "断开联接", MessageBoxButton.YesNo, MessageBoxImage.Question) != MessageBoxResult.Yes) return;
+                                SafeRun(() => { var msg = _svc.UnlinkExtensionToCopy(p.Id, ext.Id); SetStatus(msg); RenderActiveView(); });
+                            };
+                            var rmLinkBtn = MakeBtn("移除联接", "DangerBtn", 6, 9, 3);
+                            rmLinkBtn.FontSize = 11.5;
+                            rmLinkBtn.Margin = new Thickness(6, 0, 10, 0);
+                            rmLinkBtn.ToolTip = "仅删除联接快捷入口，不会删除源插件目录";
+                            rmLinkBtn.Click += (_, _) =>
                             {
-                                var overwriteBtn = MakeBtn("覆盖全局", "BaseBtn", 0, 9, 3);
-                                overwriteBtn.FontSize = 11.5;
-                                overwriteBtn.ToolTip = "用此独立版替换全局插件（旧全局版会自动备份）";
-                                overwriteBtn.Click += (_, _) =>
-                                {
-                                    var gVerText = string.IsNullOrEmpty(ext.GlobalVersion) ? "" : $" v{ext.GlobalVersion}";
-                                    var uVerText = string.IsNullOrEmpty(ext.Version) ? "" : $" v{ext.Version}";
-                                    if (MessageBox.Show(this, $"确认用此独立版「{ext.DisplayName}{uVerText}」覆盖全局版本「{gVerText.Trim()}」？\n旧全局版会自动备份到 data/_launcher_backups/，覆盖后所有档案共用同一份插件代码。", "覆盖全局插件", MessageBoxButton.YesNo, MessageBoxImage.Warning) != MessageBoxResult.Yes) return;
-                                    SafeRun(() => { var msg = _svc.PromoteExtensionToGlobal(p.Id, ext.Id, overwriteExisting: true); SetStatus(msg); RefreshAll(); });
-                                };
-                                var fallbackBtn = MakeBtn("恢复全局", "BaseBtn", 6, 9, 3);
-                                fallbackBtn.FontSize = 11.5;
-                                fallbackBtn.Margin = new Thickness(6, 0, 10, 0);
-                                fallbackBtn.ToolTip = "备份并移除独立副本，回退使用全局版本";
-                                fallbackBtn.Click += (_, _) =>
-                                {
-                                    if (MessageBox.Show(this, $"确认移除「{ext.DisplayName}」的独立副本（自动备份），改回使用全局版本？", "恢复全局插件", MessageBoxButton.YesNo, MessageBoxImage.Question) != MessageBoxResult.Yes) return;
-                                    SafeRun(() => { var msg = _svc.RemoveUserExtensionOverride(p.Id, ext.Id); SetStatus(msg); RefreshAll(); });
-                                };
-                                rightArea.Children.Add(overwriteBtn);
-                                rightArea.Children.Add(fallbackBtn);
-                            }
-                            else
+                                if (MessageBox.Show(this, $"确认移除「{ext.DisplayName}」的目录联接？\n源目录数据不会被删除。", "移除联接", MessageBoxButton.YesNo, MessageBoxImage.Question) != MessageBoxResult.Yes) return;
+                                SafeRun(() => { var msg = _svc.RemoveUserExtensionOverride(p.Id, ext.Id); SetStatus(msg); RenderActiveView(); });
+                            };
+                            rightArea.Children.Add(unlinkCopyBtn);
+                            rightArea.Children.Add(rmLinkBtn);
+                        }
+                        else if (ext.Scope == "user" && ext.ShadowsGlobal)
+                        {
+                            var overwriteBtn = MakeBtn("覆盖全局", "BaseBtn", 0, 9, 3);
+                            overwriteBtn.FontSize = 11.5;
+                            overwriteBtn.ToolTip = "用此独立版替换全局插件（旧全局版会自动备份）";
+                            overwriteBtn.Click += (_, _) =>
                             {
-                                var promoteBtn = MakeBtn("转为全局", "BaseBtn", 0, 9, 3);
-                                promoteBtn.FontSize = 11.5;
-                                promoteBtn.Margin = new Thickness(0, 0, 10, 0);
-                                promoteBtn.ToolTip = "移动到全局 third-party 目录，之后更新一次所有实例同步生效（各档插件配置依然隔离）";
-                                promoteBtn.Click += (_, _) =>
+                                var gVerText = string.IsNullOrEmpty(ext.GlobalVersion) ? "" : $" v{ext.GlobalVersion}";
+                                var uVerText = string.IsNullOrEmpty(ext.Version) ? "" : $" v{ext.Version}";
+                                if (MessageBox.Show(this, $"确认用此独立版「{ext.DisplayName}{uVerText}」覆盖全局版本「{gVerText.Trim()}」？\n旧全局版会自动备份到 data/_launcher_backups/，覆盖后所有档案共用同一份插件代码。", "覆盖全局插件", MessageBoxButton.YesNo, MessageBoxImage.Warning) != MessageBoxResult.Yes) return;
+                                SafeRun(() => { var msg = _svc.PromoteExtensionToGlobal(p.Id, ext.Id, overwriteExisting: true); SetStatus(msg); RefreshAll(); });
+                            };
+                            var fallbackBtn = MakeBtn("恢复全局", "BaseBtn", 6, 9, 3);
+                            fallbackBtn.FontSize = 11.5;
+                            fallbackBtn.Margin = new Thickness(6, 0, 10, 0);
+                            fallbackBtn.ToolTip = "备份并移除独立副本，回退使用全局版本";
+                            fallbackBtn.Click += (_, _) =>
+                            {
+                                if (MessageBox.Show(this, $"确认移除「{ext.DisplayName}」的独立副本（自动备份），改回使用全局版本？", "恢复全局插件", MessageBoxButton.YesNo, MessageBoxImage.Question) != MessageBoxResult.Yes) return;
+                                SafeRun(() => { var msg = _svc.RemoveUserExtensionOverride(p.Id, ext.Id); SetStatus(msg); RefreshAll(); });
+                            };
+                            rightArea.Children.Add(overwriteBtn);
+                            rightArea.Children.Add(fallbackBtn);
+                        }
+                        else
+                        {
+                            // 双向模式开关：[ 全局 | 独立 ]
+                            var isGlobal = ext.Scope == "global";
+                            var modeBorder = new Border
+                            {
+                                BorderBrush = Res("BorderBrushSubtle"),
+                                BorderThickness = new Thickness(1),
+                                Margin = new Thickness(0, 0, 10, 0),
+                                Height = 24,
+                                VerticalAlignment = VerticalAlignment.Center,
+                            };
+                            var modePanel = new StackPanel { Orientation = Orientation.Horizontal };
+
+                            var segGlobal = new Button
+                            {
+                                Content = "全局",
+                                Padding = new Thickness(9, 0, 9, 0),
+                                FontSize = 11,
+                                FontWeight = isGlobal ? FontWeights.Bold : FontWeights.Normal,
+                                Background = isGlobal ? Res("AccentSoftBrush") : Brushes.Transparent,
+                                Foreground = isGlobal ? Res("TextPrimaryBrush") : Res("TextMutedBrush"),
+                                BorderBrush = isGlobal ? Res("AccentBrightBrush") : Brushes.Transparent,
+                                BorderThickness = isGlobal ? new Thickness(0, 0, 0, 2) : new Thickness(0),
+                                FocusVisualStyle = null,
+                                Cursor = isGlobal ? System.Windows.Input.Cursors.Arrow : System.Windows.Input.Cursors.Hand,
+                                ToolTip = isGlobal ? "当前为全局插件（所有实例共享代码）" : "切换为全局插件：所有实例共享同一份代码，配置仍各自隔离",
+                            };
+                            if (!isGlobal)
+                            {
+                                segGlobal.Click += (_, _) =>
                                 {
-                                    if (MessageBox.Show(this, $"确认将「{ext.DisplayName}」从独立插件转为全局插件？\n转换后所有实例共用同一份插件代码，但各档配置（settings.json）仍保持独立。", "转为全局插件", MessageBoxButton.YesNo, MessageBoxImage.Question) != MessageBoxResult.Yes) return;
+                                    if (MessageBox.Show(this, $"确认将「{ext.DisplayName}」从独立插件切换为全局插件？\n切换后所有实例共用同一份插件代码，但各档配置（settings.json）仍保持独立。", "切换为全局插件", MessageBoxButton.YesNo, MessageBoxImage.Question) != MessageBoxResult.Yes) return;
                                     SafeRun(() => { var msg = _svc.PromoteExtensionToGlobal(p.Id, ext.Id, overwriteExisting: false); SetStatus(msg); RefreshAll(); });
                                 };
-                                rightArea.Children.Add(promoteBtn);
                             }
+
+                            var segLocal = new Button
+                            {
+                                Content = "独立",
+                                Padding = new Thickness(9, 0, 9, 0),
+                                FontSize = 11,
+                                FontWeight = !isGlobal ? FontWeights.Bold : FontWeights.Normal,
+                                Background = !isGlobal ? Res("AccentSoftBrush") : Brushes.Transparent,
+                                Foreground = !isGlobal ? Res("TextPrimaryBrush") : Res("TextMutedBrush"),
+                                BorderBrush = !isGlobal ? Res("AccentBrightBrush") : Brushes.Transparent,
+                                BorderThickness = !isGlobal ? new Thickness(0, 0, 0, 2) : new Thickness(0),
+                                FocusVisualStyle = null,
+                                Cursor = !isGlobal ? System.Windows.Input.Cursors.Arrow : System.Windows.Input.Cursors.Hand,
+                                ToolTip = !isGlobal ? "当前为独立插件（仅此实例目录持有）" : "切换为独立插件：可选择为其他已启用实例保留副本或单独分叉",
+                            };
+                            if (isGlobal)
+                            {
+                                segLocal.Click += (_, _) =>
+                                {
+                                    var (confirmed, mode) = Dialogs.ShowDemoteExtensionDialog(this, p, ext);
+                                    if (!confirmed) return;
+                                    SafeRun(() => { var msg = _svc.DemoteGlobalExtensionToLocal(p.Id, ext.Id, mode); SetStatus(msg); RefreshAll(); });
+                                };
+                            }
+
+                            modePanel.Children.Add(segGlobal);
+                            modePanel.Children.Add(new Rectangle { Width = 1, Fill = Res("BorderBrushSubtle") });
+                            modePanel.Children.Add(segLocal);
+                            modeBorder.Child = modePanel;
+                            rightArea.Children.Add(modeBorder);
                         }
 
                         var toggle = new CheckBox

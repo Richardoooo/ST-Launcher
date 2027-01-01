@@ -238,7 +238,36 @@ try
     Assert(UpdateChecker.CompareVersions("1.2", "1.2.0") == 0, "1.2 == 1.2.0");
     Assert(UpdateChecker.CompareVersions("1.10.0", "1.9.9") > 0, "1.10.0 > 1.9.9");
 
-    // 13. 复制导入便携模式
+    // 13. Demote global extension back to independent (3 modes)
+    svc.CreateProfile(new CreateProfileRequest { Name = "KeepPeer", Port = 12509, SourceId = "main", Extensions = ["JS-Slash-Runner", "LocalOnly"] });
+    svc.CreateProfile(new CreateProfileRequest { Name = "DisabledPeer", Port = 12510, SourceId = "main", Extensions = [] });
+
+    // Mode 1: MoveAndPreserveOthers — main gets LocalOnly, KeepPeer gets copy, DisabledPeer does NOT get copy, global removed
+    var demoteMsg = svc.DemoteGlobalExtensionToLocal("main", "LocalOnly", DemoteExtensionMode.MoveAndPreserveOthers);
+    Assert(!Directory.Exists(Path.Combine(fakeSt, "public", "scripts", "extensions", "third-party", "LocalOnly")), "Global LocalOnly should be moved out");
+    Assert(Directory.Exists(Path.Combine(fakeSt, "data", "default-user", "extensions", "LocalOnly")), "main should own LocalOnly");
+    Assert(Directory.Exists(Path.Combine(fakeProfiles, "KeepPeer", "data", "default-user", "extensions", "LocalOnly")), "KeepPeer (enabled) should get preserved copy");
+    Assert(!Directory.Exists(Path.Combine(fakeProfiles, "DisabledPeer", "data", "default-user", "extensions", "LocalOnly")), "DisabledPeer should not get copy");
+    Assert(demoteMsg.Contains("1"), "Should report 1 preserved peer");
+
+    // Promote back to global, then test Mode 2: CopyOverrideKeepGlobal
+    svc.RemoveUserExtensionOverride("KeepPeer", "LocalOnly");
+    svc.PromoteExtensionToGlobal("main", "LocalOnly", overwriteExisting: false);
+    svc.DemoteGlobalExtensionToLocal("main", "LocalOnly", DemoteExtensionMode.CopyOverrideKeepGlobal);
+    var overrideScan = StScanner.ScanProfileAssets(store, cfg, "main");
+    Assert(overrideScan.Extensions.Single(e => e.Id == "LocalOnly" && e.Scope == "global").IsOverridden, "CopyOverrideKeepGlobal should leave global overridden");
+    Assert(overrideScan.Extensions.Single(e => e.Id == "LocalOnly" && e.Scope == "user").ShadowsGlobal, "Local copy should shadow global");
+
+    // Clean up local copy, then test Mode 3: MoveOnlyToCurrent
+    svc.RemoveUserExtensionOverride("main", "LocalOnly");
+    svc.DemoteGlobalExtensionToLocal("main", "LocalOnly", DemoteExtensionMode.MoveOnlyToCurrent);
+    Assert(!Directory.Exists(Path.Combine(fakeSt, "public", "scripts", "extensions", "third-party", "LocalOnly")), "MoveOnly should remove global");
+    Assert(Directory.Exists(Path.Combine(fakeSt, "data", "default-user", "extensions", "LocalOnly")), "main should have LocalOnly");
+    Assert(!Directory.Exists(Path.Combine(fakeProfiles, "KeepPeer", "data", "default-user", "extensions", "LocalOnly")), "MoveOnly should not copy to peers");
+    svc.DeleteProfile("KeepPeer", permanent: true);
+    svc.DeleteProfile("DisabledPeer", permanent: true);
+
+    // 14. 复制导入便携模式
     var (copiedRuntime, copiedBytes) = store.ImportSillyTavern(fakeSt, "copy", useRelativePath: true, excludeBackups: true);
     Assert(copiedRuntime.Valid && copiedRuntime.StMode == "copy" && copiedBytes > 0, "Copy import failed");
 

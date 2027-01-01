@@ -219,6 +219,64 @@ public static class Dialogs
         return (confirmed, perm);
     }
 
+    public static (bool Confirmed, DemoteExtensionMode Mode) ShowDemoteExtensionDialog(Window owner, ProfileInfo profile, ExtensionAsset ext)
+    {
+        var win = CreateBaseDialog(owner, $"转为独立插件 · {ext.DisplayName}", 540, 315);
+        var root = new StackPanel { Margin = new Thickness(20) };
+        root.Children.Add(new TextBlock
+        {
+            Text = $"将全局插件「{ext.DisplayName}」切换到「{profile.DisplayName}」的独立模式（extensions/{ext.Id}），请选择处理方式：",
+            TextWrapping = TextWrapping.Wrap,
+            Foreground = (Brush)System.Windows.Application.Current.Resources["TextSubBrush"],
+            Margin = new Thickness(0, 0, 0, 14),
+            LineHeight = 20,
+        });
+
+        var rbPreserve = new RadioButton
+        {
+            Content = "转为独立，并复制副本给其他已启用的实例（推荐，不丢插件）",
+            IsChecked = true,
+            Margin = new Thickness(0, 0, 0, 10),
+        };
+        var rbCopyOverride = new RadioButton
+        {
+            Content = "保留全局版，仅在当前实例创建独立副本（用于锁定版本或单独改代码）",
+            Margin = new Thickness(0, 0, 0, 10),
+        };
+        var rbMoveOnly = new RadioButton
+        {
+            Content = "仅移入当前实例（移除全局目录，其他未装独立版的实例将不再加载）",
+            Foreground = (Brush)System.Windows.Application.Current.Resources["WarnBrush"],
+        };
+        root.Children.Add(rbPreserve);
+        root.Children.Add(rbCopyOverride);
+        root.Children.Add(rbMoveOnly);
+
+        var confirmed = false;
+        var mode = DemoteExtensionMode.MoveAndPreserveOthers;
+        var footer = new StackPanel { Orientation = Orientation.Horizontal, HorizontalAlignment = System.Windows.HorizontalAlignment.Right, Margin = new Thickness(0, 24, 0, 0) };
+        var cancelBtn = MakeBtn("取消", "BaseBtn");
+        cancelBtn.Click += (_, _) => win.Close();
+        var okBtn = MakeBtn("确认切换", "PrimaryBtn", 10);
+        okBtn.Click += (_, _) =>
+        {
+            confirmed = true;
+            mode = rbMoveOnly.IsChecked == true
+                ? DemoteExtensionMode.MoveOnlyToCurrent
+                : (rbCopyOverride.IsChecked == true
+                    ? DemoteExtensionMode.CopyOverrideKeepGlobal
+                    : DemoteExtensionMode.MoveAndPreserveOthers);
+            win.Close();
+        };
+        footer.Children.Add(cancelBtn);
+        footer.Children.Add(okBtn);
+        root.Children.Add(footer);
+
+        win.Content = root;
+        win.ShowDialog();
+        return (confirmed, mode);
+    }
+
     public static (bool Confirmed, string TargetId, int? Port) ShowRestoreArchiveDialog(Window owner, ArchiveItem item, int suggestedPort)
     {
         var win = CreateBaseDialog(owner, $"恢复归档 · {item.OriginalId}", 450, 270);

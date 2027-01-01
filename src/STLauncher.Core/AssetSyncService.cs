@@ -670,6 +670,86 @@ public sealed class AssetSyncService
             : $"已用「{safeId}」覆盖全局版本（旧版已备份至 data/_launcher_backups/{backupTag}）";
     }
 
+    public string DemoteGlobalExtensionToLocal(string profileId, string extId, DemoteExtensionMode mode = DemoteExtensionMode.MoveAndPreserveOthers)
+    {
+        var safeId = ValidateExtensionId(extId);
+        var cfg = _store.Load();
+        var (stDir, _, _) = _store.GetResolvedPaths(cfg);
+        var targetProfile = StScanner.FindProfile(_store, cfg, profileId)
+            ?? throw new InvalidOperationException($"未找到 Profile: {profileId}");
+
+        var globalRoot = Path.Combine(stDir, "public", "scripts", "extensions", "third-party");
+        var globalExtDir = Path.Combine(globalRoot, safeId);
+        if (!ConfigStore.IsPathInside(globalRoot, globalExtDir) || (!Directory.Exists(globalExtDir) && !SafeDirectoryHelper.IsReparsePoint(globalExtDir)))
+            throw new InvalidOperationException($"未找到全局插件「{safeId}」。");
+
+        var realGlobalSrc = SafeDirectoryHelper.ResolveRealPath(globalExtDir);
+        if (!Directory.Exists(realGlobalSrc))
+            throw new InvalidOperationException($"全局插件目录无效：{realGlobalSrc}");
+
+        var targetUserRoot = Path.Combine(targetProfile.UserDir, "extensions");
+        var targetExtDir = Path.Combine(targetUserRoot, safeId);
+        if (!ConfigStore.IsPathInside(targetUserRoot, targetExtDir))
+            throw new InvalidOperationException("目标独立插件路径非法。");
+        if (Directory.Exists(targetExtDir) || SafeDirectoryHelper.IsReparsePoint(targetExtDir))
+            throw new InvalidOperationException($"「{targetProfile.DisplayName}」已存在同名独立插件「{safeId}」。");
+
+        Directory.CreateDirectory(targetUserRoot);
+
+        if (mode == DemoteExtensionMode.CopyOverrideKeepGlobal)
+        {
+            SafeDirectoryHelper.CopyDirectoryFiltered(realGlobalSrc, targetExtDir, _ => true);
+            return $"已为「{targetProfile.DisplayName}」创建「{safeId}」的独立副本（全局版保留不变）";
+        }
+
+        var preservedCount = 0;
+        if (mode == DemoteExtensionMode.MoveAndPreserveOthers)
+        {
+            var allProfiles = StScanner.ScanAllProfiles(_store, cfg);
+            var disableKey = $"third-party/{safeId}";
+            foreach (var other in allProfiles)
+            {
+                if (string.Equals(other.Id, targetProfile.Id, StringComparison.OrdinalIgnoreCase)) continue;
+                var otherSettings = StScanner.ReadJsonObject(Path.Combine(other.UserDir, "settings.json"));
+                if (StScanner.ReadDisabledExtensions(otherSettings).Contains(disableKey)) continue;
+
+                var otherExtRoot = Path.Combine(other.UserDir, "extensions");
+                var otherExtDir = Path.Combine(otherExtRoot, safeId);
+                if (!ConfigStore.IsPathInside(otherExtRoot, otherExtDir)) continue;
+                if (Directory.Exists(otherExtDir) || SafeDirectoryHelper.IsReparsePoint(otherExtDir)) continue;
+
+                Directory.CreateDirectory(otherExtRoot);
+                SafeDirectoryHelper.CopyDirectoryFiltered(realGlobalSrc, otherExtDir, _ => true);
+                preservedCount++;
+            }
+        }
+
+        if (SafeDirectoryHelper.IsReparsePoint(globalExtDir))
+        {
+            SafeDirectoryHelper.CopyDirectoryFiltered(realGlobalSrc, targetExtDir, _ => true);
+            Directory.Delete(globalExtDir, recursive: false);
+        }
+        else
+        {
+            try
+            {
+                Directory.Move(globalExtDir, targetExtDir);
+            }
+            catch (IOException)
+            {
+                SafeDirectoryHelper.CopyDirectoryFiltered(globalExtDir, targetExtDir, _ => true);
+                SafeDirectoryHelper.DeleteDirectorySafely(globalExtDir);
+            }
+        }
+
+        if (mode == DemoteExtensionMode.MoveOnlyToCurrent)
+            return $"已将「{safeId}」仅移入「{targetProfile.DisplayName}」作为独立插件（其他实例不再加载）";
+
+        return preservedCount > 0
+            ? $"已将「{safeId}」转为独立插件，并为其他 {preservedCount} 个已启用实例保留了独立副本"
+            : $"已将「{safeId}」转为「{targetProfile.DisplayName}」的独立插件";
+    }
+
     public string RemoveUserExtensionOverride(string profileId, string extId)
     {
         var safeId = ValidateExtensionId(extId);
