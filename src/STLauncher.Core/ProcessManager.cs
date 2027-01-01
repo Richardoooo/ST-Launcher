@@ -258,7 +258,7 @@ public sealed partial class ProcessManager
             return proc?.Id ?? 0;
         }
 
-        // background 模式：无黑框进程托管 + 实时环形终端缓冲 + 落盘日志文件（Docker Logs 体验）
+        // background 模式：无黑框进程托管 + 实时环形终端缓冲 + 落盘日志文件
         var session = GetConsole(profile.Id);
         var logDir = profile.IsMain ? Path.Combine(stDir, "data") : profile.ProfileDir;
         Directory.CreateDirectory(logDir);

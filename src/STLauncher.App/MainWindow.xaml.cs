@@ -47,7 +47,7 @@ public partial class MainWindow : Window
     private string _activeTab = "extensions";
     private readonly HashSet<string> _startingIds = new(StringComparer.OrdinalIgnoreCase);
 
-    // 托管终端（Docker Logs 风格）状态
+    // 托管终端状态
     private string? _consoleProfileId;
     private ManagedConsoleSession? _subscribedConsole;
     private RichTextBox? _consoleRtb;
@@ -370,7 +370,7 @@ public partial class MainWindow : Window
             var empty = new Border { Padding = new Thickness(28), BorderBrush = Res("BorderBrushSubtle"), BorderThickness = new Thickness(0, 0, 0, 1) };
             var sp = new StackPanel();
             sp.Children.Add(new TextBlock { Text = "尚未接入有效的 SillyTavern 本体", FontSize = 19, FontWeight = FontWeights.Bold });
-            sp.Children.Add(new TextBlock { Text = "请先切换到「06 导入与设置」，绑定或导入一个 SillyTavern 目录喵。", Foreground = Res("TextSubBrush"), Margin = new Thickness(0, 6, 0, 16) });
+            sp.Children.Add(new TextBlock { Text = "请先切换到「06 导入与设置」，绑定或导入一个 SillyTavern 目录。", Foreground = Res("TextSubBrush"), Margin = new Thickness(0, 6, 0, 16) });
             var go = new Button { Content = "前往导入与设置", Style = (Style)FindResource("PrimaryBtn"), HorizontalAlignment = System.Windows.HorizontalAlignment.Left };
             go.Click += (_, _) => { _activeView = "settings"; RenderTopbarAndSidebar(); RenderActiveView(); };
             sp.Children.Add(go);
@@ -390,7 +390,7 @@ public partial class MainWindow : Window
         var heroBorder = new Border { BorderBrush = Res("BorderBrushSubtle"), BorderThickness = new Thickness(0, 0, 0, 1), Padding = new Thickness(26, 22, 26, 22) };
         var heroInner = new Grid();
 
-        // 左上微角标（30% 终末地味点睛，克制又帅！）
+        // 左上微角标
         var cornerL = new System.Windows.Shapes.Path
         {
             Data = Geometry.Parse("M 0,9 L 0,0 L 9,0"),
@@ -796,7 +796,7 @@ public partial class MainWindow : Window
         return EmptyText("无数据");
     }
 
-    // ==================== 02 托管终端（Docker Logs 风格实时控制台） ====================
+    // ==================== 02 托管终端 ====================
 
     private void DetachConsoleSubscription()
     {
@@ -1347,7 +1347,7 @@ public partial class MainWindow : Window
 
         var wrap = new StackPanel { Margin = new Thickness(26, 18, 26, 28) };
         var items = _svc.ListArchives();
-        if (items.Count == 0) { wrap.Children.Add(EmptyText("归档箱空空如也～很干净喵！")); MainContentPanel.Children.Add(wrap); return; }
+        if (items.Count == 0) { wrap.Children.Add(EmptyText("归档箱为空。")); MainContentPanel.Children.Add(wrap); return; }
 
         var table = new Border { BorderBrush = Res("BorderBrushSubtle"), BorderThickness = new Thickness(1) };
         var ts = new StackPanel();
@@ -1409,11 +1409,11 @@ public partial class MainWindow : Window
         // 主题选择卡（A Slate Studio / C Graphite Signal）
         var themeCard = new Border { Style = (Style)FindResource("CardBorder"), Margin = new Thickness(0, 0, 0, 16) };
         var thSp = new StackPanel();
-        thSp.Children.Add(new TextBlock { Text = "界面主题（30% 隐性终末地工业风）", FontSize = 15, FontWeight = FontWeights.Bold, Margin = new Thickness(0, 0, 0, 10) });
+        thSp.Children.Add(new TextBlock { Text = "界面主题", FontSize = 15, FontWeight = FontWeights.Bold, Margin = new Thickness(0, 0, 0, 10) });
         var thRow = new StackPanel { Orientation = Orientation.Horizontal };
-        var btnSlate = MakeBtn("A. Slate Studio（浅色工业纸灰）", ThemeManager.CurrentTheme == ThemeManager.ThemeSlate ? "PrimaryBtn" : "BaseBtn", 0, 16, 8);
+        var btnSlate = MakeBtn("浅色（Slate）", ThemeManager.CurrentTheme == ThemeManager.ThemeSlate ? "PrimaryBtn" : "BaseBtn", 0, 16, 8);
         btnSlate.Click += (_, _) => SetTheme(ThemeManager.ThemeSlate);
-        var btnGraphite = MakeBtn("C. Graphite Signal（暗色碳钢高对比）", ThemeManager.CurrentTheme == ThemeManager.ThemeGraphite ? "PrimaryBtn" : "BaseBtn", 10, 16, 8);
+        var btnGraphite = MakeBtn("暗色（Graphite）", ThemeManager.CurrentTheme == ThemeManager.ThemeGraphite ? "PrimaryBtn" : "BaseBtn", 10, 16, 8);
         btnGraphite.Click += (_, _) => SetTheme(ThemeManager.ThemeGraphite);
         thRow.Children.Add(btnSlate); thRow.Children.Add(btnGraphite);
         thSp.Children.Add(thRow);
@@ -1522,7 +1522,7 @@ public partial class MainWindow : Window
         BtnThemeToggle.Content = ThemeManager.CurrentTheme == ThemeManager.ThemeSlate ? "THEME // 浅" : "THEME // 暗";
         RenderTopbarAndSidebar();
         RenderActiveView();
-        SetStatus($"已切换主题：{(ThemeManager.CurrentTheme == ThemeManager.ThemeSlate ? "Slate Studio (浅)" : "Graphite Signal (暗)")}");
+        SetStatus($"已切换主题：{(ThemeManager.CurrentTheme == ThemeManager.ThemeSlate ? "浅色 (Slate)" : "暗色 (Graphite)")}");
     }
 
     private void OnToggleThemeClick(object sender, RoutedEventArgs e)
@@ -1653,9 +1653,9 @@ public partial class MainWindow : Window
         {
             (NavSettings, "01", "先接入你的 SillyTavern 本体", "如果你只有一个酒馆，先点这里选择现有的 SillyTavern 目录（推荐引用模式，不改原存档、不占额外空间）。", "right"),
             (BtnNewProfile, "02", "在这里新建第 1 个独立 Profile", "新 Profile 与主档共用同一个引擎，但角色卡、世界书、预设与聊天完全隔离；端口会自动避开冲突，拓展默认勾选酒馆助手 + 提示词模板。", "right"),
-            (_tourLaunchTarget, "03", "一键启动当前实例", "点击这个斜切角按钮，会在后台无黑框拉起 SillyTavern，就绪后自动帮你打开浏览器。", "below-left"),
-            (NavConsole, "04", "托管终端（Docker Logs 风格）", "启动后的 STDOUT / STDERR / 退出码都会实时汇聚到这里，支持关键字搜索、仅看错误与一键复制。", "right"),
-            (BtnHelp, "05", "随时重播引导与使用指南", "以后想往所有 Profile 群发预设或新 API Key，去「03 批量分发」就行；随时点右上角「?」可以再次播放本箭头引导。", "below-left"),
+            (_tourLaunchTarget, "03", "一键启动当前实例", "点击启动按钮，会在后台无黑框拉起 SillyTavern，就绪后自动打开浏览器。", "below-left"),
+            (NavConsole, "04", "托管终端", "启动后的 STDOUT / STDERR / 退出码都会实时汇聚到这里，支持关键字搜索、仅看错误与一键复制。", "right"),
+            (BtnHelp, "05", "随时重播引导与使用指南", "以后想往所有 Profile 群发预设或新 API Key，去「03 批量分发」；随时点右上角「?」可再次播放引导。", "below-left"),
         };
 
         if (_tourStep >= steps.Count) { EndGuidedTour(); return; }
@@ -1678,25 +1678,27 @@ public partial class MainWindow : Window
                 Math.Min(h - 4, s.Target.ActualHeight + pad * 2));
         }
 
-        // 2. 半透明聚光灯镂空遮罩
+        // 2. 半透明聚光灯镂空遮罩（随浅/暗主题自动适配）
+        var isLight = ThemeManager.CurrentTheme == ThemeManager.ThemeSlate;
+        var maskColor = isLight ? "#7A181C20" : "#A805070A";
         Geometry maskGeo = hasTarget
             ? new CombinedGeometry(GeometryCombineMode.Exclude, new RectangleGeometry(new Rect(0, 0, w, h)), new RectangleGeometry(hole))
             : new RectangleGeometry(new Rect(0, 0, w, h));
         TourOverlayCanvas.Children.Add(new System.Windows.Shapes.Path
         {
             Data = maskGeo,
-            Fill = Dialogs.BrushFromHex("#A805070A"),
+            Fill = Dialogs.BrushFromHex(maskColor),
         });
 
-        // 3. 高亮酸黄 2px 直角框
-        var accent = Dialogs.BrushFromHex("#E1F033");
+        // 3. 高亮边框（随主题取清晰强调色）
+        var accentBar = Res("AccentBrightBrush");
         if (hasTarget)
         {
             var ring = new Rectangle
             {
                 Width = hole.Width,
                 Height = hole.Height,
-                Stroke = accent,
+                Stroke = accentBar,
                 StrokeThickness = 2,
                 Fill = Brushes.Transparent,
             };
@@ -1705,14 +1707,14 @@ public partial class MainWindow : Window
             TourOverlayCanvas.Children.Add(ring);
         }
 
-        // 4. 说明浮标卡片（统一硬朗深色，在浅色主题下也有极强对比度）
+        // 4. 说明浮标卡片（完全跟随当前浅色/暗色主题）
         const double cardW = 340;
         const double cardH = 166;
         var card = new Border
         {
             Width = cardW,
-            Background = Dialogs.BrushFromHex("#12161D"),
-            BorderBrush = Dialogs.BrushFromHex("#3A4352"),
+            Background = Res("BgPanelBrush"),
+            BorderBrush = Res("BorderBrushStrong"),
             BorderThickness = new Thickness(1),
             Padding = new Thickness(18, 15, 18, 14),
         };
@@ -1722,8 +1724,8 @@ public partial class MainWindow : Window
             Margin = new Thickness(0, 0, 0, 8),
             Children =
             {
-                new TextBlock { Text = $"{s.StepNo} / {steps.Count:D2}", FontFamily = new System.Windows.Media.FontFamily("Cascadia Mono, Consolas"), FontSize = 11.5, Foreground = accent, FontWeight = FontWeights.SemiBold }.Apply(el => DockPanel.SetDock(el, Dock.Right)),
-                new TextBlock { Text = s.Title, FontSize = 14.5, FontWeight = FontWeights.Bold, Foreground = Dialogs.BrushFromHex("#F6F7F9") },
+                new TextBlock { Text = $"{s.StepNo} / {steps.Count:D2}", FontFamily = new System.Windows.Media.FontFamily("Cascadia Mono, Consolas"), FontSize = 11.5, Foreground = isLight ? Res("TextMutedBrush") : accentBar, FontWeight = FontWeights.SemiBold }.Apply(el => DockPanel.SetDock(el, Dock.Right)),
+                new TextBlock { Text = s.Title, FontSize = 14.5, FontWeight = FontWeights.Bold, Foreground = Res("TextPrimaryBrush") },
             }
         });
         inner.Children.Add(new TextBlock
@@ -1732,7 +1734,7 @@ public partial class MainWindow : Window
             TextWrapping = TextWrapping.Wrap,
             FontSize = 12.5,
             LineHeight = 19,
-            Foreground = Dialogs.BrushFromHex("#C2CAD6"),
+            Foreground = Res("TextSubBrush"),
             Margin = new Thickness(0, 0, 0, 14),
         });
 
@@ -1740,14 +1742,9 @@ public partial class MainWindow : Window
         var skipBtn = new Button
         {
             Content = "跳过引导",
-            Background = Brushes.Transparent,
-            Foreground = Dialogs.BrushFromHex("#8994A6"),
-            BorderBrush = Dialogs.BrushFromHex("#313A49"),
-            BorderThickness = new Thickness(1),
+            Style = (Style)FindResource("BaseBtn"),
             Padding = new Thickness(10, 5, 10, 5),
             FontSize = 12,
-            FocusVisualStyle = null,
-            Cursor = System.Windows.Input.Cursors.Hand,
         };
         skipBtn.Click += (_, _) => EndGuidedTour(true);
         footer.Children.Add(skipBtn);
@@ -1758,15 +1755,10 @@ public partial class MainWindow : Window
             var prevBtn = new Button
             {
                 Content = "← 上一步",
-                Background = Dialogs.BrushFromHex("#1A2029"),
-                Foreground = Dialogs.BrushFromHex("#E6EAF0"),
-                BorderBrush = Dialogs.BrushFromHex("#3A4352"),
-                BorderThickness = new Thickness(1),
+                Style = (Style)FindResource("BaseBtn"),
                 Padding = new Thickness(11, 5, 11, 5),
                 Margin = new Thickness(0, 0, 10, 0),
                 FontSize = 12,
-                FocusVisualStyle = null,
-                Cursor = System.Windows.Input.Cursors.Hand,
             };
             prevBtn.Click += (_, _) => { _tourStep--; RenderTourStep(); };
             navRight.Children.Add(prevBtn);
@@ -1775,8 +1767,8 @@ public partial class MainWindow : Window
         var nextBtn = new Button
         {
             Content = isLast ? "完成引导" : "下一步 →",
-            Background = accent,
-            Foreground = Dialogs.BrushFromHex("#0A0C0F"),
+            Background = Res("CtaBgBrush"),
+            Foreground = Res("CtaFgBrush"),
             BorderThickness = new Thickness(0),
             Padding = new Thickness(14, 5, 14, 5),
             FontSize = 12,
@@ -1793,10 +1785,10 @@ public partial class MainWindow : Window
         footer.Children.Add(navRight);
         inner.Children.Add(footer);
 
-        // 左侧 2px 酸黄竖条包裹
+        // 左侧 3px 主题强调竖条包裹
         var cardWrap = new Grid();
         cardWrap.Children.Add(card);
-        cardWrap.Children.Add(new Rectangle { Width = 3, Fill = accent, HorizontalAlignment = System.Windows.HorizontalAlignment.Left });
+        cardWrap.Children.Add(new Rectangle { Width = 3, Fill = accentBar, HorizontalAlignment = System.Windows.HorizontalAlignment.Left });
         card.Child = inner;
 
         // 5. 计算浮标卡片坐标 + 折线箭头指向目标
@@ -1808,7 +1800,7 @@ public partial class MainWindow : Window
             {
                 cardX = Math.Min(w - cardW - 24, hole.Right + 56);
                 cardY = Math.Clamp(hole.Y - 12, 54, h - cardH - 36);
-                DrawTourArrow(new System.Windows.Point(cardX, cardY + 26), new System.Windows.Point(hole.Right + 4, hole.Y + hole.Height / 2), accent);
+                DrawTourArrow(new System.Windows.Point(cardX, cardY + 26), new System.Windows.Point(hole.Right + 4, hole.Y + hole.Height / 2), accentBar);
             }
             else
             {
@@ -1816,7 +1808,7 @@ public partial class MainWindow : Window
                 cardY = Math.Min(h - cardH - 36, hole.Bottom + 54);
                 var arrowStart = new System.Windows.Point(Math.Clamp(hole.X + hole.Width / 2, cardX + 30, cardX + cardW - 30), cardY);
                 var arrowEnd = new System.Windows.Point(hole.X + hole.Width / 2, hole.Bottom + 4);
-                DrawTourArrow(arrowStart, arrowEnd, accent);
+                DrawTourArrow(arrowStart, arrowEnd, accentBar);
             }
         }
 
@@ -1858,7 +1850,7 @@ public partial class MainWindow : Window
     {
         if (!_runtime.Valid || _profiles.Count == 0)
         {
-            MessageBox.Show(this, "请先在「06 导入与设置」接入有效的 SillyTavern 本体喵！", "提示", MessageBoxButton.OK, MessageBoxImage.Information);
+            MessageBox.Show(this, "请先在「06 导入与设置」接入有效的 SillyTavern 本体。", "提示", MessageBoxButton.OK, MessageBoxImage.Information);
             return;
         }
         var wz = new NewProfileWizardWindow(_store, _svc, _cfg, _profiles, _suggestedPort) { Owner = this };

@@ -35,7 +35,7 @@
     <SolidColorBrush x:Key="TermBgBrush" Color="#090B0E" />
     <SolidColorBrush x:Key="TermBorderBrush" Color="#282E38" />
 
-    <!-- 工程微点阵背景（30% 隐性终末地） -->
+    <!-- 极简点阵底纹 -->
     <DrawingBrush x:Key="HeroDotPatternBrush" TileMode="Tile" Viewport="0,0,16,16" ViewportUnits="Absolute">
         <DrawingBrush.Drawing>
             <GeometryDrawing Brush="{DynamicResource GridDotBrush}">

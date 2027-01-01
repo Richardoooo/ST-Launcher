@@ -38,7 +38,7 @@
                         <Button x:Name="BtnThemeToggle" Content="THEME // 暗" Style="{StaticResource BaseBtn}"
                                 FontFamily="Cascadia Mono, Consolas" FontSize="11"
                                 BorderThickness="1,0,0,0" Padding="11,0" Height="38" Margin="0"
-                                Click="OnToggleThemeClick" ToolTip="切换 Graphite Signal (暗) / Slate Studio (浅)" />
+                                Click="OnToggleThemeClick" ToolTip="切换暗色 / 浅色主题" />
                         <Button x:Name="BtnHelp" Content="?" Style="{StaticResource WinCtrlBtn}" FontSize="13.5" FontWeight="SemiBold"
                                 Click="OnHelpClick" ToolTip="使用指南 / 播放箭头引导" />
                         <Button Content="↻" Style="{StaticResource WinCtrlBtn}" FontSize="14" Click="OnRefreshClick" ToolTip="刷新实例与端口状态" />

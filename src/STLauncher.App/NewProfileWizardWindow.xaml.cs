@@ -249,7 +249,7 @@ public partial class NewProfileWizardWindow : Window
 
         if (list.Count == 0)
         {
-            StepContentPanel.Children.Add(new TextBlock { Text = "该来源下暂无此类资产喵。", Foreground = (Brush)FindResource("TextMutedBrush"), Margin = new Thickness(0, 20, 0, 0) });
+            StepContentPanel.Children.Add(new TextBlock { Text = "该来源下暂无此类资产。", Foreground = (Brush)FindResource("TextMutedBrush"), Margin = new Thickness(0, 20, 0, 0) });
             return;
         }
 
@@ -330,7 +330,7 @@ public partial class NewProfileWizardWindow : Window
     {
         if (_step == 0 && string.IsNullOrWhiteSpace(_name))
         {
-            MessageBox.Show(this, "请先输入 Profile 名称喵！", "提示", MessageBoxButton.OK, MessageBoxImage.Information);
+            MessageBox.Show(this, "请先输入 Profile 名称。", "提示", MessageBoxButton.OK, MessageBoxImage.Information);
             return;
         }
         if (_step < StepTitles.Length - 1) { _step++; RenderStep(); }

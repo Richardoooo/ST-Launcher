@@ -299,7 +299,7 @@ public sealed class OnboardingWindow : Window
         _body.Children.Add(new TextBlock { Text = "只有一个酒馆？现在就拆出第 1 个独立 Profile", FontSize = 18, FontWeight = FontWeights.Bold });
         _body.Children.Add(new TextBlock
         {
-            Text = "主酒馆会自动识别为 Main。想开新题材/测试新预设时，不要再往主档里硬塞——直接新建一个 Profile 就够了喵：",
+            Text = "主酒馆会自动识别为 Main。想开新题材或测试新预设时，直接新建一个独立 Profile：",
             TextWrapping = TextWrapping.Wrap,
             Foreground = Res("TextSubBrush"),
             Margin = new Thickness(0, 6, 0, 16),
@@ -372,7 +372,7 @@ public sealed class OnboardingWindow : Window
 
         var cards = new (string Id, string Title, string Desc)[]
         {
-            ("02", "托管终端（Docker Logs 风格）", "启动时默认不弹黑框，所有 STDOUT / STDERR / 退出码实时进内置终端，支持筛选、仅看错误与复制。"),
+            ("02", "托管终端", "启动时默认不弹黑框，所有 STDOUT / STDERR / 退出码实时进内置终端，支持筛选、仅看错误与复制。"),
             ("03", "批量分发中心", "以后拿到新预设或新 API Key，不用一个个档去改——一键群发给选中或全部 Profile，改前自动备份。"),
             ("04", "差异体检 & 归档箱", "SHA-256 哈希脱敏对比哪份 secrets 最新、哪个档缺预设，一键补齐；删除的档先安全进归档箱随时可恢复。"),
         };

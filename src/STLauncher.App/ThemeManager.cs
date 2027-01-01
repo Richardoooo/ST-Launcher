@@ -6,8 +6,8 @@ namespace STLauncher.App;
 
 public static class ThemeManager
 {
-    public const string ThemeSlate = "slate";       // A: 浅色工业纸灰 (30% 隐性终末地)
-    public const string ThemeGraphite = "graphite"; // C: 暗色碳钢高对比 (30% 隐性终末地)
+    public const string ThemeSlate = "slate";       // 浅色主题
+    public const string ThemeGraphite = "graphite"; // 暗色主题
 
     public static string CurrentTheme { get; private set; } = ThemeGraphite;
 
