@@ -17,7 +17,7 @@ public sealed class LauncherConfig
     public string LaunchMode { get; set; } = "background"; // "background" | "terminal"
     public List<string> DefaultExtensions { get; set; } = ["JS-Slash-Runner", "ST-Prompt-Template"];
     public bool MinimizeToTray { get; set; } = true;
-    public string Theme { get; set; } = "graphite"; // "slate" (A 浅色) | "graphite" (C 暗色)
+    public string Theme { get; set; } = "graphite"; // "slate" (浅色) | "graphite" (暗色)
     public bool OnboardingCompleted { get; set; }
     public bool HideSingleProfileTip { get; set; }
     public Dictionary<string, ProfileMeta> ProfileMeta { get; set; } = new(StringComparer.OrdinalIgnoreCase);
@@ -106,6 +106,12 @@ public sealed class ExtensionAsset
     public string Version { get; set; } = string.Empty;
     public string Author { get; set; } = string.Empty;
     public bool Enabled { get; set; } = true;
+    public string FullPath { get; set; } = string.Empty;
+    public bool IsOverridden { get; set; }
+    public bool ShadowsGlobal { get; set; }
+    public string GlobalVersion { get; set; } = string.Empty;
+    public bool IsJunction { get; set; }
+    public string? LinkTarget { get; set; }
     public override string ToString() => $"{DisplayName} [{(Scope == "global" ? "全局" : "独立")}]";
 }
 
@@ -189,6 +195,14 @@ public sealed class ProfileAssets
     public int RegexCount { get; set; }
     public bool HasTavernHelperSettings { get; set; }
     public bool HasGeneralSettings { get; set; }
+    public List<ExtensionConfigKeySummary> ExtensionConfigKeys { get; set; } = [];
+}
+
+public sealed class ExtensionConfigKeySummary
+{
+    public string Key { get; set; } = string.Empty;
+    public int SizeBytes { get; set; }
+    public string DisplayHint { get; set; } = string.Empty;
 }
 
 public sealed class CreateProfileRequest
@@ -240,6 +254,9 @@ public sealed class BroadcastRequest
     public List<string> Characters { get; set; } = [];
     public List<string> EnableExtensions { get; set; } = [];
     public List<string> DisableExtensions { get; set; } = [];
+    public List<string> SyncExtensionCodeIds { get; set; } = [];
+    public bool UseJunctionForExtensions { get; set; }
+    public List<string> SyncExtensionConfigKeys { get; set; } = [];
     public bool SyncGeneralSettings { get; set; }
     public bool SyncRegex { get; set; }
     public bool SyncTavernHelperSettings { get; set; }
@@ -290,6 +307,14 @@ public sealed class ExtensionDiffItem
     public string Scope { get; set; } = string.Empty;
     public string BaseState { get; set; } = string.Empty;
     public string TargetState { get; set; } = string.Empty;
+    public string BaseVersion { get; set; } = string.Empty;
+    public string TargetVersion { get; set; } = string.Empty;
+    public bool VersionDiff { get; set; }
+    public bool VersionOutdated { get; set; }
+    public bool BaseIsUser { get; set; }
+    public bool TargetIsUser { get; set; }
+    public bool TargetIsJunction { get; set; }
+    public bool MissingInTarget { get; set; }
 }
 
 public sealed class ProfileDiff

@@ -130,7 +130,115 @@ try
     console.Clear();
     Assert(console.Snapshot().Count == 0, "Console clear failed");
 
-    // 9. 复制导入便携模式
+    // 9. Duplicate global vs local extension override detection + promote + remove override
+    var globalDupDir = Path.Combine(fakeSt, "public", "scripts", "extensions", "third-party", "shujuku");
+    var userDupDir = Path.Combine(fakeSt, "data", "default-user", "extensions", "shujuku");
+    Directory.CreateDirectory(globalDupDir);
+    Directory.CreateDirectory(userDupDir);
+    File.WriteAllText(Path.Combine(globalDupDir, "manifest.json"), "{\"display_name\":\"数据库\",\"version\":\"1.2.9\"}");
+    File.WriteAllText(Path.Combine(userDupDir, "manifest.json"), "{\"display_name\":\"数据库\",\"version\":\"2.2.2\"}");
+
+    var dupAssets = StScanner.ScanProfileAssets(store, cfg, "main");
+    var dupGlobal = dupAssets.Extensions.Single(e => e.Id == "shujuku" && e.Scope == "global");
+    var dupUser = dupAssets.Extensions.Single(e => e.Id == "shujuku" && e.Scope == "user");
+    Assert(dupGlobal.IsOverridden, "Global shujuku should be marked IsOverridden when user copy exists");
+    Assert(!dupUser.IsOverridden && dupUser.ShadowsGlobal && dupUser.GlobalVersion == "1.2.9", "User shujuku should shadow global v1.2.9");
+
+    // Non-overwrite promote must throw
+    bool blockedOverwrite = false;
+    try { svc.PromoteExtensionToGlobal("main", "shujuku", overwriteExisting: false); } catch (InvalidOperationException) { blockedOverwrite = true; }
+    Assert(blockedOverwrite, "Promote overwrite=false should fail when global exists");
+
+    // Overwrite global with local v2.2.2
+    var promoteMsg = svc.PromoteExtensionToGlobal("main", "shujuku", overwriteExisting: true);
+    Assert(promoteMsg.Contains("备份"), "Promote overwrite should mention backup");
+    var afterPromote = StScanner.ScanProfileAssets(store, cfg, "main");
+    var onlyGlobal = afterPromote.Extensions.Single(e => e.Id == "shujuku");
+    Assert(onlyGlobal.Scope == "global" && onlyGlobal.Version == "2.2.2" && !onlyGlobal.IsOverridden, "Promoted shujuku should be sole global v2.2.2");
+
+    // Local override fallback test
+    Directory.CreateDirectory(userDupDir);
+    File.WriteAllText(Path.Combine(userDupDir, "manifest.json"), "{\"display_name\":\"数据库\",\"version\":\"2.3.0\"}");
+    var rmMsg = svc.RemoveUserExtensionOverride("main", "shujuku");
+    Assert(rmMsg.Contains("备份"), "Remove override should back up local copy");
+    var afterFallback = StScanner.ScanProfileAssets(store, cfg, "main");
+    Assert(afterFallback.Extensions.Count(e => e.Id == "shujuku") == 1 && afterFallback.Extensions.Single(e => e.Id == "shujuku").Version == "2.2.2", "Should fall back to global v2.2.2");
+
+    // Standalone local ext promote (non-conflicting)
+    var localOnlyDir = Path.Combine(fakeSt, "data", "default-user", "extensions", "LocalOnly");
+    Directory.CreateDirectory(localOnlyDir);
+    File.WriteAllText(Path.Combine(localOnlyDir, "manifest.json"), "{\"display_name\":\"独立测试\",\"version\":\"1.0.0\"}");
+    svc.PromoteExtensionToGlobal("main", "LocalOnly", overwriteExisting: false);
+    Assert(Directory.Exists(Path.Combine(fakeSt, "public", "scripts", "extensions", "third-party", "LocalOnly")), "LocalOnly should move to global");
+
+    // 10. Extension version drift diff + extension_settings config key sync
+    var srcJuncExt = Path.Combine(fakeSt, "data", "default-user", "extensions", "JuncExt");
+    Directory.CreateDirectory(srcJuncExt);
+    File.WriteAllText(Path.Combine(srcJuncExt, "manifest.json"), "{\"display_name\":\"联接测试\",\"version\":\"4.13.2\"}");
+    File.WriteAllText(Path.Combine(srcJuncExt, "index.js"), "console.log('v4.13.2');");
+
+    // Add custom extension_settings key on main
+    var mainSettingsPath = Path.Combine(fakeSt, "data", "default-user", "settings.json");
+    var mainSettingsText = File.ReadAllText(mainSettingsPath)
+        .Replace("\"disabledExtensions\": [],", "\"disabledExtensions\": [], \"st_memory_table\": {\"enabled\": true, \"cols\": 3},");
+    File.WriteAllText(mainSettingsPath, mainSettingsText);
+    var cfgKeys = StScanner.ScanProfileAssets(store, cfg, "main").ExtensionConfigKeys;
+    Assert(cfgKeys.Any(k => k.Key == "st_memory_table") && !cfgKeys.Any(k => k.Key == "disabledExtensions") && !cfgKeys.Any(k => k.Key == "connectionManager"), "ExtensionConfigKeys scan mismatch");
+
+    svc.CreateProfile(new CreateProfileRequest { Name = "测试联接档", Port = 12507, SourceId = "main", Extensions = ["JS-Slash-Runner"] });
+    var tExtDir = Path.Combine(fakeProfiles, "测试联接档", "data", "default-user", "extensions", "JuncExt");
+    Directory.CreateDirectory(tExtDir);
+    File.WriteAllText(Path.Combine(tExtDir, "manifest.json"), "{\"display_name\":\"联接测试\",\"version\":\"4.13.1\"}");
+    File.WriteAllText(Path.Combine(tExtDir, "index.js"), "console.log('old');");
+
+    var verDiff = svc.CompareProfiles("main", "测试联接档");
+    var juncDiffItem = verDiff.Extensions.Single(e => e.Id == "JuncExt");
+    Assert(juncDiffItem.VersionDiff && juncDiffItem.VersionOutdated && juncDiffItem.BaseVersion == "4.13.2" && juncDiffItem.TargetVersion == "4.13.1", "Version drift diff failed");
+
+    // Broadcast extension_settings config key
+    var bcRes = svc.Broadcast(new BroadcastRequest { SourceId = "main", TargetIds = ["测试联接档"], SyncExtensionConfigKeys = ["st_memory_table"] });
+    Assert(bcRes[0].Ok && bcRes[0].Message.Contains("插件配置1"), "Extension config key broadcast failed");
+    var targetSettings = File.ReadAllText(Path.Combine(fakeProfiles, "测试联接档", "data", "default-user", "settings.json"));
+    Assert(targetSettings.Contains("\"st_memory_table\""), "Target should receive st_memory_table config");
+
+    // 11. NTFS Junction sharing + ReparsePoint safety on delete/clone/sync
+    svc.LinkExtensionJunction("main", "测试联接档", "JuncExt", replaceExisting: true);
+    var linkedExt = StScanner.ScanProfileAssets(store, cfg, "测试联接档").Extensions.Single(e => e.Id == "JuncExt");
+    Assert(linkedExt.IsJunction && !string.IsNullOrEmpty(linkedExt.LinkTarget), "Target JuncExt should be a junction");
+
+    // Edit source -> immediately visible in target
+    File.WriteAllText(Path.Combine(srcJuncExt, "index.js"), "console.log('updated-via-source');");
+    Assert(File.ReadAllText(Path.Combine(tExtDir, "index.js")).Contains("updated-via-source"), "Junction should reflect source edits immediately");
+
+    // Sync code in copy mode on already-linked dir must NOT clobber source
+    var sameMsg = svc.SyncExtensionCode("main", "测试联接档", "JuncExt", useJunction: false);
+    Assert(sameMsg.Contains("无需重复复制") && File.ReadAllText(Path.Combine(srcJuncExt, "index.js")).Contains("updated-via-source"), "Sync copy onto self-junction must be skipped safely");
+
+    // Clone profile containing junction must succeed cleanly
+    var cloned = svc.CloneProfile("测试联接档", "ClonedJunc", 12508, includeChats: false);
+    Assert(File.Exists(Path.Combine(cloned.UserDir, "extensions", "JuncExt", "index.js")), "Cloned profile should have extension files");
+
+    // Permanent delete of target profile with junction MUST NOT delete source files!
+    svc.DeleteProfile("测试联接档", permanent: true);
+    Assert(File.Exists(Path.Combine(srcJuncExt, "index.js")), "CRITICAL: Deleting junctioned profile must NEVER delete source target files!");
+    Assert(File.ReadAllText(Path.Combine(srcJuncExt, "index.js")).Contains("updated-via-source"), "Source content must remain intact");
+
+    // Unlink junction -> independent copy
+    svc.LinkExtensionJunction("main", "ClonedJunc", "JuncExt", replaceExisting: true);
+    Assert(StScanner.ScanProfileAssets(store, cfg, "ClonedJunc").Extensions.Single(e => e.Id == "JuncExt").IsJunction, "ClonedJunc should be junctioned");
+    svc.UnlinkExtensionToCopy("ClonedJunc", "JuncExt");
+    Assert(!StScanner.ScanProfileAssets(store, cfg, "ClonedJunc").Extensions.Single(e => e.Id == "JuncExt").IsJunction, "Unlinked ext should no longer be junction");
+    File.WriteAllText(Path.Combine(srcJuncExt, "index.js"), "console.log('source-diverged');");
+    Assert(File.ReadAllText(Path.Combine(cloned.UserDir, "extensions", "JuncExt", "index.js")).Contains("updated-via-source"), "Unlinked independent copy must not change with source");
+    svc.DeleteProfile("ClonedJunc", permanent: true);
+
+    // 12. Semantic version comparison for update checker & version diff
+    Assert(UpdateChecker.CompareVersions("v1.1.0", "1.0.0") > 0, "1.1.0 > 1.0.0");
+    Assert(UpdateChecker.CompareVersions("v4.13.1", "4.13.2") < 0, "4.13.1 < 4.13.2");
+    Assert(UpdateChecker.CompareVersions("1.2", "1.2.0") == 0, "1.2 == 1.2.0");
+    Assert(UpdateChecker.CompareVersions("1.10.0", "1.9.9") > 0, "1.10.0 > 1.9.9");
+
+    // 13. 复制导入便携模式
     var (copiedRuntime, copiedBytes) = store.ImportSillyTavern(fakeSt, "copy", useRelativePath: true, excludeBackups: true);
     Assert(copiedRuntime.Valid && copiedRuntime.StMode == "copy" && copiedBytes > 0, "Copy import failed");
 

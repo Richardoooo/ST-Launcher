@@ -107,7 +107,7 @@ public partial class NewProfileWizardWindow : Window
         switch (_step)
         {
             case 0: RenderBasicStep(); break;
-            case 1: RenderCheckListStep("默认勾选「酒馆助手 + 提示词模板」，未勾选的全局拓展会在该档禁用。", src.Extensions.Select(e => (e.Id, $"{e.DisplayName} [{(e.Scope == "global" ? "全局" : "独立")}]")), _selectedExts); break;
+            case 1: RenderCheckListStep("默认勾选「酒馆助手 + 提示词模板」，未勾选的拓展会在该档禁用。", src.Extensions.Where(e => !e.IsOverridden).Select(e => (e.Id, $"{e.DisplayName}{(string.IsNullOrEmpty(e.Version) ? "" : $" v{e.Version}")} [{(e.Scope == "global" ? "全局" : "独立")}]")), _selectedExts); break;
             case 2: RenderApiStep(src); break;
             case 3: RenderPresetStep(presetSrc); break;
             case 4: RenderCheckListStep($"来自「{_sourceId}」的世界书（共 {src.Worlds.Count} 本）：", src.Worlds.Select(w => (w.FileName, $"{w.Name}  ({w.EntryCount} 条目)")), _selectedWorlds); break;

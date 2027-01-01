@@ -65,6 +65,9 @@ public partial class MainWindow : Window
     private readonly HashSet<string> _bcWorlds = new(StringComparer.OrdinalIgnoreCase);
     private readonly HashSet<string> _bcChars = new(StringComparer.OrdinalIgnoreCase);
     private readonly HashSet<string> _bcPersonas = new(StringComparer.OrdinalIgnoreCase);
+    private readonly HashSet<string> _bcExtCodes = new(StringComparer.OrdinalIgnoreCase);
+    private bool _bcUseJunction;
+    private readonly HashSet<string> _bcExtConfigs = new(StringComparer.OrdinalIgnoreCase);
     private string _bcReport = string.Empty;
     private string _bcUploadCategory = "preset";
     private string _bcUploadPath = string.Empty;
@@ -85,6 +88,10 @@ public partial class MainWindow : Window
     private int _tourStep = -1;
     private FrameworkElement? _tourLaunchTarget;
 
+    // 自动更新状态
+    private UpdateCheckResult? _availableUpdate;
+    private string _updateStatusText = string.Empty;
+
     public MainWindow()
     {
         InitializeComponent();
@@ -100,6 +107,7 @@ public partial class MainWindow : Window
         {
             RefreshAll();
             _pollTimer.Start();
+            _ = CheckForUpdatesAsync(silent: true);
             if (!_cfg.OnboardingCompleted)
             {
                 Dispatcher.BeginInvoke(DispatcherPriority.ApplicationIdle, () => StartGuidedTour());
@@ -570,7 +578,7 @@ public partial class MainWindow : Window
         for (var i = 0; i < 6; i++) statsGrid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
         var stats = new (string Key, string Label, int Val)[]
         {
-            ("extensions", "拓展", assets.Extensions.Count(e => e.Enabled)),
+            ("extensions", "拓展", assets.Extensions.Count(e => !e.IsOverridden && e.Enabled)),
             ("characters", "角色卡", assets.Characters.Count),
             ("worlds", "世界书", assets.Worlds.Count),
             ("presets", "预设", assets.Presets.Count),
@@ -649,34 +657,138 @@ public partial class MainWindow : Window
         {
             case "extensions":
                 if (assets.Extensions.Count == 0) return EmptyText("未检测到拓展（放置于 third-party/ 或档内 extensions/ 即可识别）。");
+                var hasShadowed = assets.Extensions.Any(e => e.IsOverridden);
+                if (hasShadowed)
+                {
+                    stack.Children.Add(new Border
+                    {
+                        Background = Res("WarnSoftBrush"),
+                        BorderBrush = Res("WarnBrush"),
+                        BorderThickness = new Thickness(0, 0, 0, 1),
+                        Padding = new Thickness(14, 9, 14, 9),
+                        Child = new TextBlock
+                        {
+                            Text = "提示 // 检测到同名全局与独立插件共存。SillyTavern 优先加载 [独立] 版本且两者共用同一开关，被覆盖的全局副本已锁定为「未生效」。",
+                            FontSize = 12,
+                            Foreground = Res("WarnBrush"),
+                            TextWrapping = TextWrapping.Wrap,
+                        },
+                    });
+                }
                 for (var i = 0; i < assets.Extensions.Count; i++)
                 {
                     var ext = assets.Extensions[i];
                     var row = MakeLedgerRow(i < assets.Extensions.Count - 1);
                     var dp = new DockPanel();
-                    var toggle = new CheckBox
-                    {
-                        Style = (Style)FindResource("MechanicalToggle"),
-                        IsChecked = ext.Enabled,
-                        VerticalAlignment = VerticalAlignment.Center,
-                    };
-                    toggle.Click += (_, _) =>
-                    {
-                        var disabled = assets.Extensions.Where(e => !e.Enabled).Select(e => e.DisableKey).ToHashSet(StringComparer.OrdinalIgnoreCase);
-                        if (toggle.IsChecked == true) disabled.Remove(ext.DisableKey);
-                        else disabled.Add(ext.DisableKey);
-                        SafeRun(() => { _svc.UpdateProfile(p.Id, disabledExtensions: disabled); SetStatus($"已切换「{ext.DisplayName}」（重启生效）"); RenderActiveView(); });
-                    };
-                    DockPanel.SetDock(toggle, Dock.Right);
-                    dp.Children.Add(toggle);
 
-                    var left = new StackPanel { Orientation = Orientation.Horizontal, VerticalAlignment = VerticalAlignment.Center };
+                    var rightArea = new StackPanel { Orientation = Orientation.Horizontal, VerticalAlignment = VerticalAlignment.Center };
+                    if (ext.IsOverridden)
+                    {
+                        rightArea.Children.Add(new TextBlock
+                        {
+                            Text = "已被覆盖 · 未生效",
+                            FontFamily = new System.Windows.Media.FontFamily("Cascadia Mono, Consolas"),
+                            FontSize = 11.5,
+                            Foreground = Res("TextMutedBrush"),
+                            VerticalAlignment = VerticalAlignment.Center,
+                        });
+                    }
+                    else
+                    {
+                        if (ext.Scope == "user")
+                        {
+                            if (ext.IsJunction)
+                            {
+                                var unlinkCopyBtn = MakeBtn("断开为独立", "BaseBtn", 0, 9, 3);
+                                unlinkCopyBtn.FontSize = 11.5;
+                                unlinkCopyBtn.ToolTip = "断开目录联接并复制成独立副本，用于固定当前版本";
+                                unlinkCopyBtn.Click += (_, _) =>
+                                {
+                                    if (MessageBox.Show(this, $"确认将「{ext.DisplayName}」断开目录联接并复制为独立副本？\n之后更新源目录不会影响此档案。", "断开联接", MessageBoxButton.YesNo, MessageBoxImage.Question) != MessageBoxResult.Yes) return;
+                                    SafeRun(() => { var msg = _svc.UnlinkExtensionToCopy(p.Id, ext.Id); SetStatus(msg); RenderActiveView(); });
+                                };
+                                var rmLinkBtn = MakeBtn("移除联接", "DangerBtn", 6, 9, 3);
+                                rmLinkBtn.FontSize = 11.5;
+                                rmLinkBtn.Margin = new Thickness(6, 0, 10, 0);
+                                rmLinkBtn.ToolTip = "仅删除联接快捷入口，不会删除源插件目录";
+                                rmLinkBtn.Click += (_, _) =>
+                                {
+                                    if (MessageBox.Show(this, $"确认移除「{ext.DisplayName}」的目录联接？\n源目录数据不会被删除。", "移除联接", MessageBoxButton.YesNo, MessageBoxImage.Question) != MessageBoxResult.Yes) return;
+                                    SafeRun(() => { var msg = _svc.RemoveUserExtensionOverride(p.Id, ext.Id); SetStatus(msg); RenderActiveView(); });
+                                };
+                                rightArea.Children.Add(unlinkCopyBtn);
+                                rightArea.Children.Add(rmLinkBtn);
+                            }
+                            else if (ext.ShadowsGlobal)
+                            {
+                                var overwriteBtn = MakeBtn("覆盖全局", "BaseBtn", 0, 9, 3);
+                                overwriteBtn.FontSize = 11.5;
+                                overwriteBtn.ToolTip = "用此独立版替换全局插件（旧全局版会自动备份）";
+                                overwriteBtn.Click += (_, _) =>
+                                {
+                                    var gVerText = string.IsNullOrEmpty(ext.GlobalVersion) ? "" : $" v{ext.GlobalVersion}";
+                                    var uVerText = string.IsNullOrEmpty(ext.Version) ? "" : $" v{ext.Version}";
+                                    if (MessageBox.Show(this, $"确认用此独立版「{ext.DisplayName}{uVerText}」覆盖全局版本「{gVerText.Trim()}」？\n旧全局版会自动备份到 data/_launcher_backups/，覆盖后所有档案共用同一份插件代码。", "覆盖全局插件", MessageBoxButton.YesNo, MessageBoxImage.Warning) != MessageBoxResult.Yes) return;
+                                    SafeRun(() => { var msg = _svc.PromoteExtensionToGlobal(p.Id, ext.Id, overwriteExisting: true); SetStatus(msg); RefreshAll(); });
+                                };
+                                var fallbackBtn = MakeBtn("恢复全局", "BaseBtn", 6, 9, 3);
+                                fallbackBtn.FontSize = 11.5;
+                                fallbackBtn.Margin = new Thickness(6, 0, 10, 0);
+                                fallbackBtn.ToolTip = "备份并移除独立副本，回退使用全局版本";
+                                fallbackBtn.Click += (_, _) =>
+                                {
+                                    if (MessageBox.Show(this, $"确认移除「{ext.DisplayName}」的独立副本（自动备份），改回使用全局版本？", "恢复全局插件", MessageBoxButton.YesNo, MessageBoxImage.Question) != MessageBoxResult.Yes) return;
+                                    SafeRun(() => { var msg = _svc.RemoveUserExtensionOverride(p.Id, ext.Id); SetStatus(msg); RefreshAll(); });
+                                };
+                                rightArea.Children.Add(overwriteBtn);
+                                rightArea.Children.Add(fallbackBtn);
+                            }
+                            else
+                            {
+                                var promoteBtn = MakeBtn("转为全局", "BaseBtn", 0, 9, 3);
+                                promoteBtn.FontSize = 11.5;
+                                promoteBtn.Margin = new Thickness(0, 0, 10, 0);
+                                promoteBtn.ToolTip = "移动到全局 third-party 目录，之后更新一次所有实例同步生效（各档插件配置依然隔离）";
+                                promoteBtn.Click += (_, _) =>
+                                {
+                                    if (MessageBox.Show(this, $"确认将「{ext.DisplayName}」从独立插件转为全局插件？\n转换后所有实例共用同一份插件代码，但各档配置（settings.json）仍保持独立。", "转为全局插件", MessageBoxButton.YesNo, MessageBoxImage.Question) != MessageBoxResult.Yes) return;
+                                    SafeRun(() => { var msg = _svc.PromoteExtensionToGlobal(p.Id, ext.Id, overwriteExisting: false); SetStatus(msg); RefreshAll(); });
+                                };
+                                rightArea.Children.Add(promoteBtn);
+                            }
+                        }
+
+                        var toggle = new CheckBox
+                        {
+                            Style = (Style)FindResource("MechanicalToggle"),
+                            IsChecked = ext.Enabled,
+                            VerticalAlignment = VerticalAlignment.Center,
+                        };
+                        toggle.Click += (_, _) =>
+                        {
+                            var disabled = assets.Extensions.Where(e => !e.IsOverridden && !e.Enabled).Select(e => e.DisableKey).ToHashSet(StringComparer.OrdinalIgnoreCase);
+                            if (toggle.IsChecked == true) disabled.Remove(ext.DisableKey);
+                            else disabled.Add(ext.DisableKey);
+                            SafeRun(() => { _svc.UpdateProfile(p.Id, disabledExtensions: disabled); SetStatus($"已切换「{ext.DisplayName}」（重启生效）"); RenderActiveView(); });
+                        };
+                        rightArea.Children.Add(toggle);
+                    }
+                    DockPanel.SetDock(rightArea, Dock.Right);
+                    dp.Children.Add(rightArea);
+
+                    var left = new StackPanel { Orientation = Orientation.Horizontal, VerticalAlignment = VerticalAlignment.Center, Opacity = ext.IsOverridden ? 0.58 : 1.0 };
                     left.Children.Add(new TextBlock { Text = $"{i + 1:D2}", FontFamily = new System.Windows.Media.FontFamily("Cascadia Mono, Consolas"), FontSize = 12, Foreground = Res("TextMutedBrush"), Margin = new Thickness(0, 0, 14, 0), VerticalAlignment = VerticalAlignment.Center });
                     left.Children.Add(new TextBlock { Text = ext.DisplayName, FontSize = 13.5, FontWeight = FontWeights.SemiBold, Foreground = Res("TextPrimaryBrush"), Margin = new Thickness(0, 0, 12, 0), VerticalAlignment = VerticalAlignment.Center });
                     left.Children.Add(new TextBlock { Text = ext.Id, FontFamily = new System.Windows.Media.FontFamily("Cascadia Mono, Consolas"), FontSize = 12, Foreground = Res("TextMutedBrush"), Margin = new Thickness(0, 0, 10, 0), VerticalAlignment = VerticalAlignment.Center });
                     if (!string.IsNullOrEmpty(ext.Version))
                         left.Children.Add(new TextBlock { Text = $"v{ext.Version}", FontFamily = new System.Windows.Media.FontFamily("Cascadia Mono, Consolas"), FontSize = 12, Foreground = Res("TextSubBrush"), Margin = new Thickness(0, 0, 10, 0), VerticalAlignment = VerticalAlignment.Center });
-                    left.Children.Add(new TextBlock { Text = ext.Scope == "global" ? "[全局]" : "[独立]", FontFamily = new System.Windows.Media.FontFamily("Cascadia Mono, Consolas"), FontSize = 11.5, Foreground = Res("TextMutedBrush"), VerticalAlignment = VerticalAlignment.Center });
+                    left.Children.Add(new TextBlock { Text = ext.Scope == "global" ? "[全局]" : "[独立]", FontFamily = new System.Windows.Media.FontFamily("Cascadia Mono, Consolas"), FontSize = 11.5, Foreground = Res("TextMutedBrush"), Margin = new Thickness(0, 0, 8, 0), VerticalAlignment = VerticalAlignment.Center });
+                    if (ext.IsOverridden)
+                        left.Children.Add(new TextBlock { Text = "[已被独立版覆盖]", FontFamily = new System.Windows.Media.FontFamily("Cascadia Mono, Consolas"), FontSize = 11.5, Foreground = Res("WarnBrush"), VerticalAlignment = VerticalAlignment.Center });
+                    else if (ext.IsJunction)
+                        left.Children.Add(new TextBlock { Text = "[联接共享]", FontFamily = new System.Windows.Media.FontFamily("Cascadia Mono, Consolas"), FontSize = 11.5, Foreground = Res("AccentBrush"), VerticalAlignment = VerticalAlignment.Center, ToolTip = $"目标：{ext.LinkTarget ?? "未知"}" });
+                    else if (ext.ShadowsGlobal)
+                        left.Children.Add(new TextBlock { Text = $"[覆盖全局{(string.IsNullOrEmpty(ext.GlobalVersion) ? "" : $" v{ext.GlobalVersion}")}]", FontFamily = new System.Windows.Media.FontFamily("Cascadia Mono, Consolas"), FontSize = 11.5, Foreground = Res("WarnBrush"), VerticalAlignment = VerticalAlignment.Center });
                     dp.Children.Add(left);
                     row.Child = dp;
                     stack.Children.Add(row);
@@ -1065,7 +1177,7 @@ public partial class MainWindow : Window
             leftSp.Children.Add(MakeFieldLabel("源 Profile"));
             var combo = new ComboBox { Style = (Style)FindResource("DarkComboBox"), Margin = new Thickness(0, 0, 0, 10) };
             foreach (var pr in _profiles) combo.Items.Add(new ComboBoxItem { Content = $"{pr.DisplayName} (:{pr.Port})", Tag = pr.Id, IsSelected = pr.Id == _bcSourceId });
-            combo.SelectionChanged += (_, _) => { if (combo.SelectedItem is ComboBoxItem ci && ci.Tag is string id) { _bcSourceId = id; _bcTargets.Remove(id); _bcPresets.Clear(); _bcWorlds.Clear(); _bcChars.Clear(); _bcPersonas.Clear(); RenderActiveView(); } };
+            combo.SelectionChanged += (_, _) => { if (combo.SelectedItem is ComboBoxItem ci && ci.Tag is string id) { _bcSourceId = id; _bcTargets.Remove(id); _bcPresets.Clear(); _bcWorlds.Clear(); _bcChars.Clear(); _bcPersonas.Clear(); _bcExtCodes.Clear(); _bcExtConfigs.Clear(); RenderActiveView(); } };
             leftSp.Children.Add(combo);
 
             var apiChk = new CheckBox { Content = $"同步 API 与 secrets.json（源含 {srcAssets.Api.TotalKeys} 条密钥）", IsChecked = _bcSyncApi, Margin = new Thickness(0, 2, 0, 8) };
@@ -1083,6 +1195,11 @@ public partial class MainWindow : Window
             AddMiniCheckGroup(leftSp, "世界书", srcAssets.Worlds.Select(x => (x.FileName, x.Name)), _bcWorlds);
             AddMiniCheckGroup(leftSp, "角色卡", srcAssets.Characters.Select(x => (x.FileName, x.Name)), _bcChars);
             AddMiniCheckGroup(leftSp, "User / Persona", srcAssets.Personas.Select(x => (x.FileName, x.Name)), _bcPersonas);
+            AddMiniCheckGroup(leftSp, "独立插件代码 (extensions/)", srcAssets.Extensions.Where(x => x.Scope == "user").Select(x => (x.Id, $"{x.DisplayName}{(string.IsNullOrEmpty(x.Version) ? "" : $" v{x.Version}")}{(x.IsJunction ? " [联接]" : "")}")), _bcExtCodes);
+            var juncChk = new CheckBox { Content = "使用目录联接共享（Junction，免管理员，改源端全部同步）", IsChecked = _bcUseJunction, FontSize = 12, Margin = new Thickness(0, 6, 0, 2) };
+            juncChk.Click += (_, _) => _bcUseJunction = juncChk.IsChecked == true;
+            leftSp.Children.Add(juncChk);
+            AddMiniCheckGroup(leftSp, "插件配置 (extension_settings)", srcAssets.ExtensionConfigKeys.Select(x => (x.Key, $"{x.Key}{(string.IsNullOrEmpty(x.DisplayHint) ? "" : $" · {x.DisplayHint}")} ({x.SizeBytes / 1024.0:F1} KB)")), _bcExtConfigs);
         }
         else if (_bcMode == "upload")
         {
@@ -1150,10 +1267,11 @@ public partial class MainWindow : Window
         {
             var table = new Border { BorderBrush = Res("BorderBrushSubtle"), BorderThickness = new Thickness(1) };
             var ts = new StackPanel();
-            for (var i = 0; i < srcAssets.Extensions.Count; i++)
+            var effExts = srcAssets.Extensions.Where(e => !e.IsOverridden).ToList();
+            for (var i = 0; i < effExts.Count; i++)
             {
-                var ext = srcAssets.Extensions[i];
-                var r = MakeLedgerRow(i < srcAssets.Extensions.Count - 1);
+                var ext = effExts[i];
+                var r = MakeLedgerRow(i < effExts.Count - 1);
                 var dp = new DockPanel();
                 var sel = new ComboBox { Style = (Style)FindResource("DarkComboBox"), Width = 120 };
                 var cur = _extBatch.GetValueOrDefault(ext.Id, "keep");
@@ -1230,7 +1348,20 @@ public partial class MainWindow : Window
         {
             List<OperationItemResult> res;
             if (_bcMode == "sync")
-                res = _svc.Broadcast(new BroadcastRequest { SourceId = _bcSourceId, TargetIds = _bcTargets.ToList(), SyncApi = _bcSyncApi, ApiMode = _bcApiMode, Presets = _bcPresets.ToList(), Worlds = _bcWorlds.ToList(), Characters = _bcChars.ToList(), Personas = _bcPersonas.ToList() });
+                res = _svc.Broadcast(new BroadcastRequest
+                {
+                    SourceId = _bcSourceId,
+                    TargetIds = _bcTargets.ToList(),
+                    SyncApi = _bcSyncApi,
+                    ApiMode = _bcApiMode,
+                    Presets = _bcPresets.ToList(),
+                    Worlds = _bcWorlds.ToList(),
+                    Characters = _bcChars.ToList(),
+                    Personas = _bcPersonas.ToList(),
+                    SyncExtensionCodeIds = _bcExtCodes.ToList(),
+                    UseJunctionForExtensions = _bcUseJunction,
+                    SyncExtensionConfigKeys = _bcExtConfigs.ToList(),
+                });
             else if (_bcMode == "upload")
                 res = _svc.CopyExternalAssetToProfiles(_bcUploadCategory, _bcUploadPath, _bcTargets);
             else if (_bcMode == "quickApi")
@@ -1320,7 +1451,64 @@ public partial class MainWindow : Window
                 ds.Children.Add(MakeDiffLine($"世界书：{d.Worlds.BaseCount} vs {d.Worlds.TargetCount}（缺 {d.Worlds.OnlyInBase.Count}）", d.Worlds.OnlyInBase.Count > 0, "补齐世界书", () => { _svc.Broadcast(new BroadcastRequest { SourceId = d.BaseId, TargetIds = [d.TargetId], Worlds = d.Worlds.OnlyInBase }); _lastDiff = _svc.CompareProfiles(d.BaseId, d.TargetId); RefreshAll(); }, true));
                 ds.Children.Add(MakeDiffLine($"角色卡：{d.Characters.BaseCount} vs {d.Characters.TargetCount}（缺 {d.Characters.OnlyInBase.Count}）", d.Characters.OnlyInBase.Count > 0, "补齐角色卡", () => { _svc.Broadcast(new BroadcastRequest { SourceId = d.BaseId, TargetIds = [d.TargetId], Characters = d.Characters.OnlyInBase }); _lastDiff = _svc.CompareProfiles(d.BaseId, d.TargetId); RefreshAll(); }, true));
                 ds.Children.Add(MakeDiffLine($"User：{d.Personas.BaseCount} vs {d.Personas.TargetCount}（缺 {d.Personas.OnlyInBase.Count}）", d.Personas.OnlyInBase.Count > 0, "补齐 User", () => { _svc.Broadcast(new BroadcastRequest { SourceId = d.BaseId, TargetIds = [d.TargetId], Personas = d.Personas.OnlyInBase }); _lastDiff = _svc.CompareProfiles(d.BaseId, d.TargetId); RefreshAll(); }, true));
-                ds.Children.Add(MakeDiffLine($"拓展开关差异：{d.Extensions.Count} 项", false, "", () => { }, false));
+                if (d.Extensions.Count == 0)
+                {
+                    ds.Children.Add(MakeDiffLine("拓展状态与版本：完全一致", false, "", () => { }, false));
+                }
+                else
+                {
+                    for (var ei = 0; ei < d.Extensions.Count; ei++)
+                    {
+                        var ex = d.Extensions[ei];
+                        var verInfo = ex.VersionDiff
+                            ? $"  v{(string.IsNullOrEmpty(ex.BaseVersion) ? "?" : ex.BaseVersion)} vs v{(string.IsNullOrEmpty(ex.TargetVersion) ? "?" : ex.TargetVersion)}{(ex.VersionOutdated ? " [版本落后]" : "")}"
+                            : (!string.IsNullOrEmpty(ex.BaseVersion) ? $"  v{ex.BaseVersion}" : "");
+                        var stateInfo = ex.BaseState != ex.TargetState ? $"  [{ex.BaseState} vs {ex.TargetState}]" : "";
+                        var missInfo = ex.MissingInTarget ? "  [目标未安装]" : "";
+                        var linkInfo = ex.TargetIsJunction ? "  [已联接]" : "";
+                        var row = MakeLedgerRow(ei < d.Extensions.Count - 1);
+                        var dp = new DockPanel();
+                        var actions = new StackPanel { Orientation = Orientation.Horizontal, VerticalAlignment = VerticalAlignment.Center };
+                        if (ex.BaseIsUser && (ex.VersionDiff || ex.MissingInTarget) && !ex.TargetIsJunction)
+                        {
+                            var syncCodeBtn = MakeBtn("同步代码", ex.VersionOutdated || ex.MissingInTarget ? "PrimaryBtn" : "BaseBtn", 6, 10, 4);
+                            syncCodeBtn.FontSize = 11.5;
+                            syncCodeBtn.Click += (_, _) => SafeRun(() => { var msg = _svc.SyncExtensionCode(d.BaseId, d.TargetId, ex.Id, false); SetStatus(msg); _lastDiff = _svc.CompareProfiles(d.BaseId, d.TargetId); RefreshAll(); });
+                            var linkBtn = MakeBtn("联接共享", "CyanBtn", 6, 10, 4);
+                            linkBtn.FontSize = 11.5;
+                            linkBtn.ToolTip = "建立 NTFS 目录联接，之后更新基准档即可自动同步";
+                            linkBtn.Click += (_, _) => SafeRun(() => { var msg = _svc.LinkExtensionJunction(d.BaseId, d.TargetId, ex.Id); SetStatus(msg); _lastDiff = _svc.CompareProfiles(d.BaseId, d.TargetId); RefreshAll(); });
+                            actions.Children.Add(syncCodeBtn);
+                            actions.Children.Add(linkBtn);
+                        }
+                        else if (ex.BaseState != ex.TargetState && ex.BaseState != "无" && ex.TargetState != "无")
+                        {
+                            var alignBtn = MakeBtn($"设为{ex.BaseState}", "BaseBtn", 6, 10, 4);
+                            alignBtn.FontSize = 11.5;
+                            alignBtn.Click += (_, _) => SafeRun(() =>
+                            {
+                                var req = new BroadcastRequest { SourceId = d.BaseId, TargetIds = [d.TargetId] };
+                                if (ex.BaseState == "启用") req.EnableExtensions.Add(ex.Id);
+                                else req.DisableExtensions.Add(ex.Id);
+                                _svc.Broadcast(req);
+                                _lastDiff = _svc.CompareProfiles(d.BaseId, d.TargetId);
+                                RefreshAll();
+                            });
+                            actions.Children.Add(alignBtn);
+                        }
+                        DockPanel.SetDock(actions, Dock.Right);
+                        dp.Children.Add(actions);
+                        dp.Children.Add(new TextBlock
+                        {
+                            Text = $"拓展 · {ex.DisplayName} ({ex.Id}){verInfo}{stateInfo}{missInfo}{linkInfo}",
+                            VerticalAlignment = VerticalAlignment.Center,
+                            FontSize = 12.5,
+                            Foreground = (ex.VersionOutdated || ex.MissingInTarget) ? Res("WarnBrush") : Res("TextPrimaryBrush"),
+                        });
+                        row.Child = dp;
+                        ds.Children.Add(row);
+                    }
+                }
                 dt.Child = ds;
                 cs.Children.Add(dt);
             }
@@ -1399,7 +1587,7 @@ public partial class MainWindow : Window
             Children =
             {
                 new TextBlock { Text = "导入与设置 // SYSTEM CONFIG", FontSize = 20, FontWeight = FontWeights.Bold },
-                new TextBlock { Text = "绑定 SillyTavern 本体（引用/复制双模式）、切换 A/C 双主题与启动偏好。", Foreground = Res("TextSubBrush"), FontSize = 12.5, Margin = new Thickness(0, 4, 0, 0) },
+                new TextBlock { Text = "绑定 SillyTavern 本体（引用/复制双模式）、切换浅色 / 暗色主题与检查更新。", Foreground = Res("TextSubBrush"), FontSize = 12.5, Margin = new Thickness(0, 4, 0, 0) },
             }
         };
         MainContentPanel.Children.Add(head);
@@ -1466,6 +1654,39 @@ public partial class MainWindow : Window
         is_.Children.Add(impBtn);
         impCard.Child = is_;
         wrap.Children.Add(impCard);
+
+        // 启动器版本与更新
+        var verCard = new Border { Style = (Style)FindResource("CardBorder"), Margin = new Thickness(0, 0, 0, 16) };
+        var verDock = new DockPanel();
+        var verBtns = new StackPanel { Orientation = Orientation.Horizontal, VerticalAlignment = VerticalAlignment.Center };
+        var chkUpdBtn = MakeBtn("检查更新", "BaseBtn", 0, 14, 6);
+        chkUpdBtn.Click += async (_, _) => await CheckForUpdatesAsync(silent: false);
+        verBtns.Children.Add(chkUpdBtn);
+        if (_availableUpdate?.HasUpdate == true)
+        {
+            var openUpdBtn = MakeBtn($"更新至 v{_availableUpdate.LatestVersion}", "PrimaryBtn", 8, 16, 6);
+            openUpdBtn.Click += (_, _) => UpdateDialog.Show(this, _availableUpdate, () => { _exiting = true; Close(); });
+            verBtns.Children.Add(openUpdBtn);
+        }
+        DockPanel.SetDock(verBtns, Dock.Right);
+        verDock.Children.Add(verBtns);
+        verDock.Children.Add(new StackPanel
+        {
+            VerticalAlignment = VerticalAlignment.Center,
+            Children =
+            {
+                new TextBlock { Text = $"ST-Launcher v{UpdateChecker.AppVersion}", FontSize = 14.5, FontWeight = FontWeights.Bold },
+                new TextBlock
+                {
+                    Text = string.IsNullOrEmpty(_updateStatusText) ? "启动时静默检查 GitHub Releases 最新版本。" : _updateStatusText,
+                    FontSize = 12,
+                    Foreground = Res("TextSubBrush"),
+                    Margin = new Thickness(0, 3, 0, 0),
+                },
+            }
+        });
+        verCard.Child = verDock;
+        wrap.Children.Add(verCard);
 
         // 启动器偏好
         var prefCard = new Border { Style = (Style)FindResource("CardBorder") };
@@ -1534,6 +1755,56 @@ public partial class MainWindow : Window
     private void OnMinClick(object sender, RoutedEventArgs e) => WindowState = WindowState.Minimized;
     private void OnMaxClick(object sender, RoutedEventArgs e) => WindowState = WindowState == WindowState.Maximized ? WindowState.Normal : WindowState.Maximized;
     private void OnCloseClick(object sender, RoutedEventArgs e) => Close();
+
+    private async Task CheckForUpdatesAsync(bool silent)
+    {
+        if (!silent)
+        {
+            _updateStatusText = "正在检查更新…";
+            SetStatus("正在检查 GitHub 最新版本…");
+            RenderActiveView();
+        }
+        var res = await UpdateChecker.CheckLatestReleaseAsync(UpdateChecker.AppVersion);
+        if (res.HasUpdate)
+        {
+            _availableUpdate = res;
+            _updateStatusText = $"发现新版本 v{res.LatestVersion}（当前 v{res.CurrentVersion}）";
+            BtnUpdateBadge.Content = $"UPDATE v{res.LatestVersion}";
+            BtnUpdateBadge.Visibility = Visibility.Visible;
+            SetStatus($"发现新版本 v{res.LatestVersion}，可点击顶栏更新");
+            if (!silent)
+            {
+                RenderActiveView();
+                UpdateDialog.Show(this, res, () => { _exiting = true; Close(); });
+            }
+        }
+        else if (!string.IsNullOrEmpty(res.Error))
+        {
+            _updateStatusText = $"检查失败：{res.Error}";
+            if (!silent)
+            {
+                SetStatus("检查更新失败");
+                RenderActiveView();
+                MessageBox.Show(this, $"无法检查更新：{res.Error}", "检查更新", MessageBoxButton.OK, MessageBoxImage.Warning);
+            }
+        }
+        else
+        {
+            _updateStatusText = $"当前已是最新版本 (v{UpdateChecker.AppVersion})";
+            if (!silent)
+            {
+                SetStatus("当前已是最新版本");
+                RenderActiveView();
+                MessageBox.Show(this, $"当前版本 v{UpdateChecker.AppVersion} 已是最新版。", "检查更新", MessageBoxButton.OK, MessageBoxImage.Information);
+            }
+        }
+    }
+
+    private void OnUpdateBadgeClick(object sender, RoutedEventArgs e)
+    {
+        if (_availableUpdate is not null)
+            UpdateDialog.Show(this, _availableUpdate, () => { _exiting = true; Close(); });
+    }
 
     private async Task StartProfileAsync(ProfileInfo p)
     {

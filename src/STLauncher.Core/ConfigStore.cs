@@ -147,7 +147,7 @@ public sealed class ConfigStore
             {
                 Directory.CreateDirectory(Path.GetDirectoryName(dest)!);
                 if (Directory.Exists(dest))
-                    Directory.Delete(dest, recursive: true);
+                    SafeDirectoryHelper.DeleteDirectorySafely(dest);
 
                 copiedBytes = CopyDirectoryFiltered(absSource, dest, srcItem =>
                 {
@@ -249,25 +249,6 @@ public sealed class ConfigStore
     private static bool PathsEqual(string a, string b) =>
         string.Equals(Path.GetFullPath(a).TrimEnd('\\', '/'), Path.GetFullPath(b).TrimEnd('\\', '/'), StringComparison.OrdinalIgnoreCase);
 
-    internal static long CopyDirectoryFiltered(string srcDir, string destDir, Func<string, bool> allow)
-    {
-        long bytes = 0;
-        Directory.CreateDirectory(destDir);
-        foreach (var entry in Directory.EnumerateFileSystemEntries(srcDir))
-        {
-            if (!allow(entry)) continue;
-            var name = Path.GetFileName(entry);
-            var target = Path.Combine(destDir, name);
-            if (Directory.Exists(entry))
-            {
-                bytes += CopyDirectoryFiltered(entry, target, allow);
-            }
-            else
-            {
-                File.Copy(entry, target, overwrite: true);
-                bytes += new FileInfo(target).Length;
-            }
-        }
-        return bytes;
-    }
+    internal static long CopyDirectoryFiltered(string srcDir, string destDir, Func<string, bool> allow) =>
+        SafeDirectoryHelper.CopyDirectoryFiltered(srcDir, destDir, allow);
 }

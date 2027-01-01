@@ -97,20 +97,29 @@ public sealed class AssetSyncService
         var availExts = StScanner.ScanExtensions(stDir, source.UserDir, new HashSet<string>());
         var chosenExtIds = (req.Extensions ?? cfg.DefaultExtensions).ToHashSet(StringComparer.OrdinalIgnoreCase);
         var disabled = new JsonArray();
+        var disabledSeen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         foreach (var ext in availExts)
         {
+            if (ext.IsOverridden) continue;
             if (ext.Scope == "global")
             {
                 if (chosenExtIds.Contains(ext.Id)) result.EnabledExtensionsCount++;
-                else disabled.Add(ext.DisableKey);
+                else if (disabledSeen.Add(ext.DisableKey)) disabled.Add(ext.DisableKey);
             }
-            else if (ext.Scope == "user" && chosenExtIds.Contains(ext.Id))
+            else if (ext.Scope == "user")
             {
-                var srcExt = Path.Combine(source.UserDir, "extensions", ext.Id);
-                if (Directory.Exists(srcExt))
+                if (chosenExtIds.Contains(ext.Id))
                 {
-                    ConfigStore.CopyDirectoryFiltered(srcExt, Path.Combine(userDir, "extensions", ext.Id), _ => true);
-                    result.EnabledExtensionsCount++;
+                    var srcExt = Path.Combine(source.UserDir, "extensions", ext.Id);
+                    if (Directory.Exists(srcExt))
+                    {
+                        ConfigStore.CopyDirectoryFiltered(srcExt, Path.Combine(userDir, "extensions", ext.Id), _ => true);
+                        result.EnabledExtensionsCount++;
+                    }
+                }
+                else if (ext.ShadowsGlobal && disabledSeen.Add(ext.DisableKey))
+                {
+                    disabled.Add(ext.DisableKey);
                 }
             }
         }
@@ -251,7 +260,7 @@ public sealed class AssetSyncService
         string resultPath = profile.ProfileDir;
         if (permanent)
         {
-            Directory.Delete(profile.ProfileDir, recursive: true);
+            SafeDirectoryHelper.DeleteDirectorySafely(profile.ProfileDir);
         }
         else
         {
@@ -332,7 +341,7 @@ public sealed class AssetSyncService
         var target = Path.Combine(archiveDir, safe);
         if (!Directory.Exists(target) || !ConfigStore.IsPathInside(archiveDir, target) || target == archiveDir)
             throw new InvalidOperationException("归档目录不存在或路径非法。");
-        Directory.Delete(target, recursive: true);
+        SafeDirectoryHelper.DeleteDirectorySafely(target);
     }
 
     // ==================== 3. 批量分发 / 上传新文件 / 表单新增 API ====================
@@ -386,18 +395,31 @@ public sealed class AssetSyncService
                     dirty = true;
                 }
 
+                var syncedExtCodes = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+                if (req.SyncExtensionCodeIds.Count > 0)
+                {
+                    var okCount = 0;
+                    foreach (var extId in req.SyncExtensionCodeIds.Distinct(StringComparer.OrdinalIgnoreCase))
+                    {
+                        SyncExtensionCode(src.Id, target.Id, extId, req.UseJunctionForExtensions);
+                        syncedExtCodes.Add(extId);
+                        okCount++;
+                    }
+                    notes.Add(req.UseJunctionForExtensions ? $"插件联接{okCount}" : $"插件代码{okCount}");
+                }
+
                 if (req.EnableExtensions.Count > 0 || req.DisableExtensions.Count > 0)
                 {
                     var extSettings = EnsureObject(dstSettings, "extension_settings");
                     var disabled = StScanner.ReadDisabledExtensions(dstSettings);
-                    var srcExts = StScanner.ScanExtensions(stDir, src.UserDir, new HashSet<string>());
+                    var srcExts = StScanner.ScanExtensions(stDir, src.UserDir, new HashSet<string>()).Where(e => !e.IsOverridden).ToList();
                     foreach (var extId in req.EnableExtensions)
                     {
                         var ext = srcExts.FirstOrDefault(e => e.Id.Equals(extId, StringComparison.OrdinalIgnoreCase));
                         var key = ext?.DisableKey ?? $"third-party/{extId}";
                         disabled.Remove(key);
-                        if (ext?.Scope == "user")
-                            ConfigStore.CopyDirectoryFiltered(Path.Combine(src.UserDir, "extensions", ext.Id), Path.Combine(target.UserDir, "extensions", ext.Id), _ => true);
+                        if (ext?.Scope == "user" && !syncedExtCodes.Contains(ext.Id))
+                            SyncExtensionCode(src.Id, target.Id, ext.Id, req.UseJunctionForExtensions);
                     }
                     foreach (var extId in req.DisableExtensions)
                     {
@@ -409,6 +431,28 @@ public sealed class AssetSyncService
                     extSettings["disabledExtensions"] = arr;
                     notes.Add($"拓展开{req.EnableExtensions.Count}/关{req.DisableExtensions.Count}");
                     dirty = true;
+                }
+
+                if (req.SyncExtensionConfigKeys.Count > 0 && srcSettings["extension_settings"] is JsonObject srcExtCfg)
+                {
+                    var dstExtCfg = EnsureObject(dstSettings, "extension_settings");
+                    var cfgCopied = 0;
+                    foreach (var key in req.SyncExtensionConfigKeys.Distinct(StringComparer.OrdinalIgnoreCase))
+                    {
+                        if (key.Equals("disabledExtensions", StringComparison.OrdinalIgnoreCase)
+                            || key.Equals("connectionManager", StringComparison.OrdinalIgnoreCase))
+                            continue;
+                        if (srcExtCfg[key] is JsonNode val)
+                        {
+                            dstExtCfg[key] = val.DeepClone();
+                            cfgCopied++;
+                        }
+                    }
+                    if (cfgCopied > 0)
+                    {
+                        notes.Add($"插件配置{cfgCopied}");
+                        dirty = true;
+                    }
                 }
 
                 if (req.SyncGeneralSettings || req.SyncRegex || req.SyncTavernHelperSettings)
@@ -566,6 +610,229 @@ public sealed class AssetSyncService
         return results;
     }
 
+    // ==================== 3.5 插件管理：转全局 / 移除覆盖 / Junction 共享 / 代码同步 ====================
+
+    public string PromoteExtensionToGlobal(string profileId, string extId, bool overwriteExisting = false)
+    {
+        var safeId = ValidateExtensionId(extId);
+        var cfg = _store.Load();
+        var (stDir, _, _) = _store.GetResolvedPaths(cfg);
+        var profile = StScanner.FindProfile(_store, cfg, profileId)
+            ?? throw new InvalidOperationException($"未找到 Profile: {profileId}");
+
+        var userExtsRoot = Path.Combine(profile.UserDir, "extensions");
+        var userExtDir = Path.Combine(userExtsRoot, safeId);
+        if (!ConfigStore.IsPathInside(userExtsRoot, userExtDir) || (!Directory.Exists(userExtDir) && !SafeDirectoryHelper.IsReparsePoint(userExtDir)))
+            throw new InvalidOperationException($"未在「{profile.DisplayName}」找到独立插件「{safeId}」。");
+
+        var globalRoot = Path.Combine(stDir, "public", "scripts", "extensions", "third-party");
+        var globalExtDir = Path.Combine(globalRoot, safeId);
+        if (!ConfigStore.IsPathInside(globalRoot, globalExtDir))
+            throw new InvalidOperationException("全局插件目标路径非法。");
+
+        Directory.CreateDirectory(globalRoot);
+        string? backupTag = null;
+        if (Directory.Exists(globalExtDir) || SafeDirectoryHelper.IsReparsePoint(globalExtDir))
+        {
+            if (!overwriteExisting)
+                throw new InvalidOperationException($"全局目录已存在同名插件「{safeId}」。如确认要用此独立版覆盖全局版，请选择覆盖操作。");
+
+            backupTag = $"ext-global-{safeId}-{DateTime.Now:yyyyMMdd-HHmmss}";
+            var backupDir = Path.Combine(stDir, "data", "_launcher_backups", backupTag, safeId);
+            if (!SafeDirectoryHelper.IsReparsePoint(globalExtDir))
+                SafeDirectoryHelper.CopyDirectoryFiltered(globalExtDir, backupDir, _ => true);
+            SafeDirectoryHelper.DeleteDirectorySafely(globalExtDir);
+        }
+
+        if (SafeDirectoryHelper.IsReparsePoint(userExtDir))
+        {
+            var realSrc = SafeDirectoryHelper.ResolveRealPath(userExtDir);
+            if (!Directory.Exists(realSrc))
+                throw new InvalidOperationException($"联接目标不存在：{realSrc}");
+            SafeDirectoryHelper.CopyDirectoryFiltered(realSrc, globalExtDir, _ => true);
+            Directory.Delete(userExtDir, recursive: false);
+        }
+        else
+        {
+            try
+            {
+                Directory.Move(userExtDir, globalExtDir);
+            }
+            catch (IOException)
+            {
+                SafeDirectoryHelper.CopyDirectoryFiltered(userExtDir, globalExtDir, _ => true);
+                SafeDirectoryHelper.DeleteDirectorySafely(userExtDir);
+            }
+        }
+
+        return backupTag is null
+            ? $"已将「{safeId}」转为全局插件（所有实例共享同一份代码）"
+            : $"已用「{safeId}」覆盖全局版本（旧版已备份至 data/_launcher_backups/{backupTag}）";
+    }
+
+    public string RemoveUserExtensionOverride(string profileId, string extId)
+    {
+        var safeId = ValidateExtensionId(extId);
+        var cfg = _store.Load();
+        var profile = StScanner.FindProfile(_store, cfg, profileId)
+            ?? throw new InvalidOperationException($"未找到 Profile: {profileId}");
+
+        var userExtsRoot = Path.Combine(profile.UserDir, "extensions");
+        var userExtDir = Path.Combine(userExtsRoot, safeId);
+        if (!ConfigStore.IsPathInside(userExtsRoot, userExtDir) || (!Directory.Exists(userExtDir) && !SafeDirectoryHelper.IsReparsePoint(userExtDir)))
+            throw new InvalidOperationException($"未找到独立插件「{safeId}」。");
+
+        if (SafeDirectoryHelper.IsReparsePoint(userExtDir))
+        {
+            Directory.Delete(userExtDir, recursive: false);
+            return $"已解除「{safeId}」的目录联接（原共享目标未受影响）";
+        }
+
+        var backupTag = $"ext-local-{safeId}-{DateTime.Now:yyyyMMdd-HHmmss}";
+        var backupDir = Path.Combine(profile.UserDir, "_launcher_backups", backupTag, safeId);
+        SafeDirectoryHelper.CopyDirectoryFiltered(userExtDir, backupDir, _ => true);
+        SafeDirectoryHelper.DeleteDirectorySafely(userExtDir);
+        return $"已移除独立副本「{safeId}」，将回退使用全局版本（已备份：{backupTag}）";
+    }
+
+    public string LinkExtensionJunction(string sourceProfileId, string targetProfileId, string extId, bool replaceExisting = true)
+    {
+        var safeId = ValidateExtensionId(extId);
+        if (string.Equals(sourceProfileId, targetProfileId, StringComparison.OrdinalIgnoreCase))
+            throw new InvalidOperationException("源与目标不能是同一个 Profile。");
+
+        var cfg = _store.Load();
+        var src = StScanner.FindProfile(_store, cfg, sourceProfileId)
+            ?? throw new InvalidOperationException($"未找到源 Profile: {sourceProfileId}");
+        var dst = StScanner.FindProfile(_store, cfg, targetProfileId)
+            ?? throw new InvalidOperationException($"未找到目标 Profile: {targetProfileId}");
+
+        var srcRoot = Path.Combine(src.UserDir, "extensions");
+        var srcExtDir = Path.Combine(srcRoot, safeId);
+        if (!ConfigStore.IsPathInside(srcRoot, srcExtDir) || (!Directory.Exists(srcExtDir) && !SafeDirectoryHelper.IsReparsePoint(srcExtDir)))
+            throw new InvalidOperationException($"源 Profile「{src.DisplayName}」未安装独立插件「{safeId}」。");
+
+        var realSrc = SafeDirectoryHelper.ResolveRealPath(srcExtDir);
+        if (!Directory.Exists(realSrc))
+            throw new InvalidOperationException($"源插件目标目录无效：{realSrc}");
+
+        var dstRoot = Path.Combine(dst.UserDir, "extensions");
+        Directory.CreateDirectory(dstRoot);
+        var dstExtDir = Path.Combine(dstRoot, safeId);
+        if (!ConfigStore.IsPathInside(dstRoot, dstExtDir))
+            throw new InvalidOperationException("目标插件路径非法。");
+
+        if (Directory.Exists(dstExtDir) || SafeDirectoryHelper.IsReparsePoint(dstExtDir))
+        {
+            if (SafeDirectoryHelper.IsReparsePoint(dstExtDir) && SafeDirectoryHelper.SameRealDirectory(dstExtDir, realSrc))
+                return $"「{safeId}」已联接至同一目标，无需重复操作";
+            if (!replaceExisting)
+                throw new InvalidOperationException($"目标 Profile「{dst.DisplayName}」已存在「{safeId}」。");
+
+            if (SafeDirectoryHelper.IsReparsePoint(dstExtDir))
+            {
+                Directory.Delete(dstExtDir, recursive: false);
+            }
+            else
+            {
+                var backupTag = $"ext-prelink-{safeId}-{DateTime.Now:yyyyMMdd-HHmmss}";
+                var backupDir = Path.Combine(dst.UserDir, "_launcher_backups", backupTag, safeId);
+                SafeDirectoryHelper.CopyDirectoryFiltered(dstExtDir, backupDir, _ => true);
+                SafeDirectoryHelper.DeleteDirectorySafely(dstExtDir);
+            }
+        }
+
+        SafeDirectoryHelper.CreateJunction(dstExtDir, realSrc);
+        return $"已建立目录联接：{dst.DisplayName}/extensions/{safeId} → {src.DisplayName}";
+    }
+
+    public string UnlinkExtensionToCopy(string profileId, string extId)
+    {
+        var safeId = ValidateExtensionId(extId);
+        var cfg = _store.Load();
+        var profile = StScanner.FindProfile(_store, cfg, profileId)
+            ?? throw new InvalidOperationException($"未找到 Profile: {profileId}");
+
+        var root = Path.Combine(profile.UserDir, "extensions");
+        var extDir = Path.Combine(root, safeId);
+        if (!ConfigStore.IsPathInside(root, extDir) || !SafeDirectoryHelper.IsReparsePoint(extDir))
+            throw new InvalidOperationException($"「{safeId}」当前不是目录联接。");
+
+        var target = SafeDirectoryHelper.TryGetLinkTarget(extDir);
+        if (string.IsNullOrEmpty(target) || !Directory.Exists(target))
+            throw new InvalidOperationException("联接目标目录不存在，无法转为独立副本。");
+
+        var tempCopy = Path.Combine(root, $".{safeId}.__copytmp_{Guid.NewGuid():N}");
+        try
+        {
+            SafeDirectoryHelper.CopyDirectoryFiltered(target, tempCopy, _ => true);
+            Directory.Delete(extDir, recursive: false);
+            Directory.Move(tempCopy, extDir);
+        }
+        catch
+        {
+            try { if (Directory.Exists(tempCopy)) SafeDirectoryHelper.DeleteDirectorySafely(tempCopy); } catch { }
+            throw;
+        }
+        return $"已断开联接并转为独立副本：「{safeId}」";
+    }
+
+    public string SyncExtensionCode(string sourceProfileId, string targetProfileId, string extId, bool useJunction = false)
+    {
+        var safeId = ValidateExtensionId(extId);
+        if (useJunction)
+            return LinkExtensionJunction(sourceProfileId, targetProfileId, safeId, replaceExisting: true);
+
+        if (string.Equals(sourceProfileId, targetProfileId, StringComparison.OrdinalIgnoreCase))
+            throw new InvalidOperationException("源与目标不能是同一个 Profile。");
+
+        var cfg = _store.Load();
+        var src = StScanner.FindProfile(_store, cfg, sourceProfileId)
+            ?? throw new InvalidOperationException($"未找到源 Profile: {sourceProfileId}");
+        var dst = StScanner.FindProfile(_store, cfg, targetProfileId)
+            ?? throw new InvalidOperationException($"未找到目标 Profile: {targetProfileId}");
+
+        var srcExtDir = Path.Combine(src.UserDir, "extensions", safeId);
+        if (!Directory.Exists(srcExtDir) && !SafeDirectoryHelper.IsReparsePoint(srcExtDir))
+            throw new InvalidOperationException($"源 Profile「{src.DisplayName}」未找到独立插件「{safeId}」。");
+
+        var realSrc = SafeDirectoryHelper.ResolveRealPath(srcExtDir);
+        var dstRoot = Path.Combine(dst.UserDir, "extensions");
+        Directory.CreateDirectory(dstRoot);
+        var dstExtDir = Path.Combine(dstRoot, safeId);
+        if (!ConfigStore.IsPathInside(dstRoot, dstExtDir))
+            throw new InvalidOperationException("目标插件路径非法。");
+
+        if (Directory.Exists(dstExtDir) || SafeDirectoryHelper.IsReparsePoint(dstExtDir))
+        {
+            if (SafeDirectoryHelper.SameRealDirectory(dstExtDir, realSrc))
+                return $"「{safeId}」已通过联接共享同一目录，无需重复复制";
+
+            if (SafeDirectoryHelper.IsReparsePoint(dstExtDir))
+            {
+                Directory.Delete(dstExtDir, recursive: false);
+            }
+            else
+            {
+                var backupTag = $"ext-sync-{safeId}-{DateTime.Now:yyyyMMdd-HHmmss}";
+                var backupDir = Path.Combine(dst.UserDir, "_launcher_backups", backupTag, safeId);
+                SafeDirectoryHelper.CopyDirectoryFiltered(dstExtDir, backupDir, _ => true);
+                SafeDirectoryHelper.DeleteDirectorySafely(dstExtDir);
+            }
+        }
+
+        SafeDirectoryHelper.CopyDirectoryFiltered(realSrc, dstExtDir, _ => true);
+        return $"已同步插件代码：{safeId} → {dst.DisplayName}";
+    }
+
+    private static string ValidateExtensionId(string extId)
+    {
+        var safe = Path.GetFileName((extId ?? string.Empty).Trim());
+        if (string.IsNullOrWhiteSpace(safe) || safe != (extId ?? string.Empty).Trim() || safe is "." or ".." || safe.Contains('/') || safe.Contains('\\'))
+            throw new InvalidOperationException($"无效的插件目录名：{extId}");
+        return safe;
+    }
+
     // ==================== 4. 备份与回滚 ====================
 
     public List<BackupSnapshot> ListBackups(string profileId)
@@ -641,7 +908,7 @@ public sealed class AssetSyncService
             var secrets = StScanner.ReadJsonObject(secPath);
             var settings = StScanner.ReadJsonObject(Path.Combine(p.UserDir, "settings.json"));
             var uniqueKeys = ExtractSecretHashes(secrets).Values.Sum(m => m.Count);
-            var enabledExts = StScanner.ScanExtensions(stDir, p.UserDir, StScanner.ReadDisabledExtensions(settings)).Count(e => e.Enabled);
+            var enabledExts = StScanner.ScanExtensions(stDir, p.UserDir, StScanner.ReadDisabledExtensions(settings)).Count(e => !e.IsOverridden && e.Enabled);
             var bkDir = Path.Combine(p.UserDir, "_launcher_backups");
             var bkCount = Directory.Exists(bkDir) ? Directory.EnumerateDirectories(bkDir).Count() : 0;
 
@@ -700,18 +967,42 @@ public sealed class AssetSyncService
         var bCm = (bs?["extension_settings"]?["connectionManager"]?["profiles"] as JsonArray)?.OfType<JsonObject>().Select(o => o["name"]?.GetValue<string>() ?? "").Where(s => s.Length > 0).ToHashSet() ?? [];
         var tCm = (ts?["extension_settings"]?["connectionManager"]?["profiles"] as JsonArray)?.OfType<JsonObject>().Select(o => o["name"]?.GetValue<string>() ?? "").Where(s => s.Length > 0).ToHashSet() ?? [];
 
-        var bExts = StScanner.ScanExtensions(stDir, b.UserDir, StScanner.ReadDisabledExtensions(bs));
-        var tExts = StScanner.ScanExtensions(stDir, t.UserDir, StScanner.ReadDisabledExtensions(ts));
-        var extKeys = bExts.Concat(tExts).Select(e => $"{e.Scope}:{e.Id}").Distinct().ToList();
+        var bExts = StScanner.ScanExtensions(stDir, b.UserDir, StScanner.ReadDisabledExtensions(bs)).Where(e => !e.IsOverridden).ToList();
+        var tExts = StScanner.ScanExtensions(stDir, t.UserDir, StScanner.ReadDisabledExtensions(ts)).Where(e => !e.IsOverridden).ToList();
+        var bMap = bExts.GroupBy(e => e.Id, StringComparer.OrdinalIgnoreCase).ToDictionary(g => g.Key, g => g.First(), StringComparer.OrdinalIgnoreCase);
+        var tMap = tExts.GroupBy(e => e.Id, StringComparer.OrdinalIgnoreCase).ToDictionary(g => g.Key, g => g.First(), StringComparer.OrdinalIgnoreCase);
+        var extIds = bMap.Keys.Union(tMap.Keys, StringComparer.OrdinalIgnoreCase).OrderBy(x => x, StringComparer.OrdinalIgnoreCase).ToList();
         var extDiff = new List<ExtensionDiffItem>();
-        foreach (var key in extKeys)
+        foreach (var extId in extIds)
         {
-            var be = bExts.FirstOrDefault(e => $"{e.Scope}:{e.Id}" == key);
-            var te = tExts.FirstOrDefault(e => $"{e.Scope}:{e.Id}" == key);
+            bMap.TryGetValue(extId, out var be);
+            tMap.TryGetValue(extId, out var te);
             var bsState = be is null ? "无" : (be.Enabled ? "启用" : "禁用");
             var tsState = te is null ? "无" : (te.Enabled ? "启用" : "禁用");
-            if (bsState != tsState)
-                extDiff.Add(new ExtensionDiffItem { Id = (be ?? te)!.Id, DisplayName = (be ?? te)!.DisplayName, Scope = (be ?? te)!.Scope, BaseState = bsState, TargetState = tsState });
+            var bVer = be?.Version ?? string.Empty;
+            var tVer = te?.Version ?? string.Empty;
+            var verDiff = be is not null && te is not null && !string.Equals(bVer, tVer, StringComparison.OrdinalIgnoreCase);
+            var verOutdated = verDiff && UpdateChecker.CompareVersions(tVer, bVer) < 0;
+            var missingUser = be is not null && be.Scope == "user" && te is null;
+            if (bsState != tsState || verDiff || missingUser)
+            {
+                extDiff.Add(new ExtensionDiffItem
+                {
+                    Id = (be ?? te)!.Id,
+                    DisplayName = (be ?? te)!.DisplayName,
+                    Scope = (be ?? te)!.Scope,
+                    BaseState = bsState,
+                    TargetState = tsState,
+                    BaseVersion = bVer,
+                    TargetVersion = tVer,
+                    VersionDiff = verDiff,
+                    VersionOutdated = verOutdated,
+                    BaseIsUser = be?.Scope == "user",
+                    TargetIsUser = te?.Scope == "user",
+                    TargetIsJunction = te?.IsJunction == true,
+                    MissingInTarget = missingUser,
+                });
+            }
         }
 
         return new ProfileDiff
@@ -991,7 +1282,7 @@ public sealed class AssetSyncService
                 .Skip(15)
                 .ToList();
             foreach (var old in oldDirs)
-                try { Directory.Delete(old, true); } catch { }
+                try { SafeDirectoryHelper.DeleteDirectorySafely(old); } catch { }
         }
         return tag;
     }
@@ -1016,20 +1307,8 @@ public sealed class AssetSyncService
         File.WriteAllText(filePath, obj.ToJsonString(WriteOpts));
     }
 
-    private static long GetDirSize(string dir, int maxDepth, int depth = 0)
-    {
-        if (!Directory.Exists(dir) || depth > maxDepth) return 0;
-        long total = 0;
-        try
-        {
-            foreach (var f in Directory.EnumerateFiles(dir))
-                try { total += new FileInfo(f).Length; } catch { }
-            foreach (var d in Directory.EnumerateDirectories(dir))
-                total += GetDirSize(d, maxDepth, depth + 1);
-        }
-        catch { }
-        return total;
-    }
+    private static long GetDirSize(string dir, int maxDepth, int depth = 0) =>
+        SafeDirectoryHelper.GetDirectorySizeSafely(dir, maxDepth, depth);
 
     private static string BuildLaunchBat(string name, int port, string stDir, string configPath, bool isMain)
     {

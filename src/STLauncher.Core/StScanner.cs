@@ -164,8 +164,49 @@ public static partial class StScanner
             RegexCount = regexArr?.Count ?? 0,
             HasTavernHelperSettings = extSettings?["tavern_helper"] is not null,
             HasGeneralSettings = settings?["power_user"] is not null || settings?["world_info_settings"] is not null,
+            ExtensionConfigKeys = ScanExtensionConfigKeys(settings),
         };
     }
+
+    public static List<ExtensionConfigKeySummary> ScanExtensionConfigKeys(JsonObject? settings)
+    {
+        var list = new List<ExtensionConfigKeySummary>();
+        if (settings?["extension_settings"] is not JsonObject extSettings) return list;
+
+        foreach (var kv in extSettings)
+        {
+            if (kv.Key.Equals("disabledExtensions", StringComparison.OrdinalIgnoreCase)
+                || kv.Key.Equals("connectionManager", StringComparison.OrdinalIgnoreCase))
+                continue;
+            if (kv.Value is null) continue;
+            int sizeBytes = 0;
+            try { sizeBytes = System.Text.Encoding.UTF8.GetByteCount(kv.Value.ToJsonString()); } catch { }
+            list.Add(new ExtensionConfigKeySummary
+            {
+                Key = kv.Key,
+                SizeBytes = sizeBytes,
+                DisplayHint = GetExtensionConfigHint(kv.Key),
+            });
+        }
+        return list.OrderBy(x => x.Key, StringComparer.OrdinalIgnoreCase).ToList();
+    }
+
+    private static string GetExtensionConfigHint(string key) => key.ToLowerInvariant() switch
+    {
+        "tavern_helper" => "酒馆助手配置",
+        "regex" => "正则脚本",
+        "st_memory_table" or "shujuku" => "数据库插件配置",
+        "quickreply" or "quick_replies" => "快速回复设置",
+        "prompt_template" or "st_prompt_template" => "提示词模板配置",
+        "mvu_settings" or "mvu" => "变量系统配置",
+        "vectors" => "向量检索配置",
+        "memory" => "记忆总结配置",
+        "tts" => "语音合成配置",
+        "sd" => "绘图插件配置",
+        "translate" => "翻译插件配置",
+        "variables" => "全局变量",
+        _ => string.Empty,
+    };
 
     public static List<ExtensionAsset> ScanExtensions(string stDir, string userDir, HashSet<string> disabledSet)
     {
@@ -182,6 +223,8 @@ public static partial class StScanner
                 var key = $"{scope}:{id}";
                 if (!seen.Add(key)) continue;
 
+                var isJunction = SafeDirectoryHelper.IsReparsePoint(dir);
+                var linkTarget = isJunction ? SafeDirectoryHelper.TryGetLinkTarget(dir) : null;
                 var manifest = ReadJsonObject(Path.Combine(dir, "manifest.json"));
                 var disableKey = $"third-party/{id}";
                 result.Add(new ExtensionAsset
@@ -193,12 +236,33 @@ public static partial class StScanner
                     Version = manifest?["version"]?.GetValue<string>() ?? string.Empty,
                     Author = manifest?["author"]?.GetValue<string>() ?? string.Empty,
                     Enabled = !disabledSet.Contains(disableKey),
+                    FullPath = Path.GetFullPath(dir),
+                    IsJunction = isJunction,
+                    LinkTarget = linkTarget,
                 });
             }
         }
 
         ReadDir(Path.Combine(stDir, "public", "scripts", "extensions", "third-party"), "global");
         ReadDir(Path.Combine(userDir, "extensions"), "user");
+
+        // SillyTavern deduplicates global vs local extensions by folder name in favor of local ([独立]),
+        // and both share the exact same disableKey: "third-party/<id>".
+        var userIds = result.Where(e => e.Scope == "user").Select(e => e.Id).ToHashSet(StringComparer.OrdinalIgnoreCase);
+        var globalById = result.Where(e => e.Scope == "global").GroupBy(e => e.Id, StringComparer.OrdinalIgnoreCase).ToDictionary(g => g.Key, g => g.First(), StringComparer.OrdinalIgnoreCase);
+        foreach (var ext in result)
+        {
+            if (ext.Scope == "global" && userIds.Contains(ext.Id))
+            {
+                ext.IsOverridden = true;
+            }
+            else if (ext.Scope == "user" && globalById.TryGetValue(ext.Id, out var gExt))
+            {
+                ext.ShadowsGlobal = true;
+                ext.GlobalVersion = gExt.Version;
+            }
+        }
+
         result.Sort((a, b) => a.Scope != b.Scope
             ? string.Compare(a.Scope, b.Scope, StringComparison.Ordinal)
             : string.Compare(a.DisplayName, b.DisplayName, StringComparison.CurrentCultureIgnoreCase));

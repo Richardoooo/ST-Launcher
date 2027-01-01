@@ -33,8 +33,14 @@
             <!-- 自定义无边框顶栏（38px） -->
             <Border Grid.Row="0" Background="{DynamicResource BgTitleBrush}" BorderBrush="{DynamicResource BorderBrushSubtle}" BorderThickness="0,0,0,1">
                 <DockPanel>
-                    <!-- 右侧窗口控制 + 主题切换 + 刷新 -->
+                    <!-- 右侧窗口控制 + 更新提示 + 主题切换 + 刷新 -->
                     <StackPanel DockPanel.Dock="Right" Orientation="Horizontal" shell:WindowChrome.IsHitTestVisibleInChrome="True">
+                        <Button x:Name="BtnUpdateBadge" Content="UPDATE" Style="{StaticResource BaseBtn}"
+                                FontFamily="Cascadia Mono, Consolas" FontSize="11" FontWeight="SemiBold"
+                                BorderBrush="{DynamicResource AccentBrightBrush}" Foreground="{DynamicResource AccentBrush}"
+                                BorderThickness="1,0,0,0" Padding="11,0" Height="38" Margin="0"
+                                Visibility="Collapsed"
+                                Click="OnUpdateBadgeClick" ToolTip="发现新版本，点击查看更新说明并一键更新" />
                         <Button x:Name="BtnThemeToggle" Content="THEME // 暗" Style="{StaticResource BaseBtn}"
                                 FontFamily="Cascadia Mono, Consolas" FontSize="11"
                                 BorderThickness="1,0,0,0" Padding="11,0" Height="38" Margin="0"
