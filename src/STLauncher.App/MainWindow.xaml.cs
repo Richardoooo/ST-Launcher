@@ -790,7 +790,7 @@ public partial class MainWindow : Window
                                 BorderThickness = !isGlobal ? new Thickness(0, 0, 0, 2) : new Thickness(0),
                                 FocusVisualStyle = null,
                                 Cursor = !isGlobal ? System.Windows.Input.Cursors.Arrow : System.Windows.Input.Cursors.Hand,
-                                ToolTip = !isGlobal ? "当前为独立插件（仅此实例目录持有）" : "切换为独立插件：可选择为其他已启用实例保留副本或单独分叉",
+                                ToolTip = !isGlobal ? "当前为独立插件（仅此实例目录持有）" : "切换为独立插件：可选择全部改为独立、仅当前实例分叉，或仅移入当前实例",
                             };
                             if (isGlobal)
                             {

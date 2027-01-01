@@ -221,40 +221,67 @@ public static class Dialogs
 
     public static (bool Confirmed, DemoteExtensionMode Mode) ShowDemoteExtensionDialog(Window owner, ProfileInfo profile, ExtensionAsset ext)
     {
-        var win = CreateBaseDialog(owner, $"转为独立插件 · {ext.DisplayName}", 540, 315);
-        var root = new StackPanel { Margin = new Thickness(20) };
+        var win = CreateBaseDialog(owner, $"切换为独立插件 · {ext.DisplayName}", 580, 405);
+        var root = new StackPanel { Margin = new Thickness(22, 18, 22, 18) };
         root.Children.Add(new TextBlock
         {
-            Text = $"将全局插件「{ext.DisplayName}」切换到「{profile.DisplayName}」的独立模式（extensions/{ext.Id}），请选择处理方式：",
+            Text = $"「{ext.DisplayName}」（{ext.Id}）当前为全局插件。切换到「{profile.DisplayName}」的独立模式时，请选择处理方式：",
             TextWrapping = TextWrapping.Wrap,
             Foreground = (Brush)System.Windows.Application.Current.Resources["TextSubBrush"],
-            Margin = new Thickness(0, 0, 0, 14),
+            Margin = new Thickness(0, 0, 0, 16),
             LineHeight = 20,
         });
 
-        var rbPreserve = new RadioButton
+        RadioButton MakeOption(string title, string desc, bool isChecked, bool warn = false)
         {
-            Content = "转为独立，并复制副本给其他已启用的实例（推荐，不丢插件）",
-            IsChecked = true,
-            Margin = new Thickness(0, 0, 0, 10),
-        };
-        var rbCopyOverride = new RadioButton
-        {
-            Content = "保留全局版，仅在当前实例创建独立副本（用于锁定版本或单独改代码）",
-            Margin = new Thickness(0, 0, 0, 10),
-        };
-        var rbMoveOnly = new RadioButton
-        {
-            Content = "仅移入当前实例（移除全局目录，其他未装独立版的实例将不再加载）",
-            Foreground = (Brush)System.Windows.Application.Current.Resources["WarnBrush"],
-        };
+            var sp = new StackPanel { Margin = new Thickness(4, -1, 0, 0) };
+            sp.Children.Add(new TextBlock
+            {
+                Text = title,
+                FontWeight = FontWeights.SemiBold,
+                FontSize = 13,
+                Foreground = (Brush)System.Windows.Application.Current.Resources[warn ? "WarnBrush" : "TextPrimaryBrush"],
+                TextWrapping = TextWrapping.Wrap,
+            });
+            sp.Children.Add(new TextBlock
+            {
+                Text = desc,
+                FontSize = 12,
+                Foreground = (Brush)System.Windows.Application.Current.Resources["TextSubBrush"],
+                TextWrapping = TextWrapping.Wrap,
+                LineHeight = 18,
+                Margin = new Thickness(0, 3, 0, 0),
+            });
+            return new RadioButton
+            {
+                Content = sp,
+                IsChecked = isChecked,
+                Margin = new Thickness(0, 0, 0, 14),
+                VerticalContentAlignment = VerticalAlignment.Top,
+            };
+        }
+
+        var rbPreserve = MakeOption(
+            "取消全局，所有已启用实例改为各自独立（推荐）",
+            "移除全局目录；当前实例及其他已启用该插件的实例会各保留一份副本，后续更新互不影响。",
+            isChecked: true);
+        var rbCopyOverride = MakeOption(
+            "保留全局，仅当前实例改为独立副本",
+            "全局目录不变，其他实例继续共用；仅为当前实例复制一份独立副本，适合锁定版本或单独修改。",
+            isChecked: false);
+        var rbMoveOnly = MakeOption(
+            "仅移入当前实例（其他实例将不再加载）",
+            "将全局目录直接移入当前实例，不复制到其他实例；适合误装为全局、只想给当前实例使用的插件。",
+            isChecked: false,
+            warn: true);
+
         root.Children.Add(rbPreserve);
         root.Children.Add(rbCopyOverride);
         root.Children.Add(rbMoveOnly);
 
         var confirmed = false;
         var mode = DemoteExtensionMode.MoveAndPreserveOthers;
-        var footer = new StackPanel { Orientation = Orientation.Horizontal, HorizontalAlignment = System.Windows.HorizontalAlignment.Right, Margin = new Thickness(0, 24, 0, 0) };
+        var footer = new StackPanel { Orientation = Orientation.Horizontal, HorizontalAlignment = System.Windows.HorizontalAlignment.Right, Margin = new Thickness(0, 10, 0, 0) };
         var cancelBtn = MakeBtn("取消", "BaseBtn");
         cancelBtn.Click += (_, _) => win.Close();
         var okBtn = MakeBtn("确认切换", "PrimaryBtn", 10);
