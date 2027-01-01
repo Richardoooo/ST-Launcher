@@ -8,6 +8,47 @@ using System.Text.RegularExpressions;
 
 namespace STLauncher.Core;
 
+public sealed class ManagedConsoleSession
+{
+    private const int MaxLines = 1500;
+    private readonly object _gate = new();
+    private readonly Queue<ConsoleLogLine> _buffer = new();
+
+    public string ProfileId { get; }
+    public bool IsManagedRunning { get; internal set; }
+    public int? ActivePid { get; internal set; }
+
+    public ManagedConsoleSession(string profileId) => ProfileId = profileId;
+
+    internal void Append(string stream, string text)
+    {
+        var line = new ConsoleLogLine { Timestamp = DateTime.Now, Stream = stream, Text = StripAnsi(text) };
+        lock (_gate)
+        {
+            _buffer.Enqueue(line);
+            while (_buffer.Count > MaxLines) _buffer.Dequeue();
+        }
+        LineReceived?.Invoke(this, line);
+    }
+
+    public List<ConsoleLogLine> Snapshot()
+    {
+        lock (_gate) return _buffer.ToList();
+    }
+
+    public void Clear()
+    {
+        lock (_gate) _buffer.Clear();
+    }
+
+    public event EventHandler<ConsoleLogLine>? LineReceived;
+
+    private static string StripAnsi(string input) =>
+        string.IsNullOrEmpty(input) ? string.Empty : AnsiRegex.Replace(input, string.Empty);
+
+    private static readonly Regex AnsiRegex = new(@"\x1B\[[0-?]*[ -/]*[@-~]", RegexOptions.Compiled);
+}
+
 public sealed class NativeProcessMatchResult
 {
     public List<ProfileInfo> Profiles { get; set; } = [];
@@ -19,7 +60,11 @@ public sealed partial class ProcessManager
 {
     private readonly ConcurrentDictionary<int, bool> _managedPids = new();
     private readonly ConcurrentDictionary<int, string> _cmdLineCache = new();
+    private readonly ConcurrentDictionary<string, ManagedConsoleSession> _consoles = new(StringComparer.OrdinalIgnoreCase);
     private DateTime _lastCmdScanUtc = DateTime.MinValue;
+
+    public ManagedConsoleSession GetConsole(string profileId) =>
+        _consoles.GetOrAdd(profileId, id => new ManagedConsoleSession(id));
 
     public NativeProcessMatchResult RefreshRuntime(List<ProfileInfo> profiles)
     {
@@ -213,7 +258,8 @@ public sealed partial class ProcessManager
             return proc?.Id ?? 0;
         }
 
-        // background 模式：重定向日志到 profile 目录
+        // background 模式：无黑框进程托管 + 实时环形终端缓冲 + 落盘日志文件（Docker Logs 体验）
+        var session = GetConsole(profile.Id);
         var logDir = profile.IsMain ? Path.Combine(stDir, "data") : profile.ProfileDir;
         Directory.CreateDirectory(logDir);
         var outPath = Path.Combine(logDir, "server.out.log");
@@ -226,28 +272,49 @@ public sealed partial class ProcessManager
             CreateNoWindow = true,
             RedirectStandardOutput = true,
             RedirectStandardError = true,
+            RedirectStandardInput = true,
         };
         startInfo.Environment["NODE_ENV"] = "production";
+        startInfo.Environment["NO_COLOR"] = "1";
 
         var child = Process.Start(startInfo)
             ?? throw new InvalidOperationException("无法拉起 node.exe，请确认已安装 Node.js。");
 
+        // 酒馆无需终端输入，立即关闭 stdin 防止子进程阻塞等待交互
+        try { child.StandardInput.Close(); } catch { }
+
+        child.EnableRaisingEvents = true;
         _managedPids[child.Id] = true;
         _cmdLineCache[child.Id] = $"node {args}";
+        session.IsManagedRunning = true;
+        session.ActivePid = child.Id;
+        session.Append("sys", $"[CONTAINER STARTED] {profile.DisplayName}  PID={child.Id}  PORT=:{profile.Port}");
         try { File.WriteAllText(Path.Combine(logDir, "server.pid"), child.Id.ToString()); } catch { }
 
-        // 异步追加写入日志文件，不阻塞 UI
         var outLock = new object();
         var errLock = new object();
         child.OutputDataReceived += (_, e) =>
         {
             if (e.Data is null) return;
+            session.Append("out", e.Data);
             try { lock (outLock) File.AppendAllText(outPath, e.Data + Environment.NewLine); } catch { }
         };
         child.ErrorDataReceived += (_, e) =>
         {
             if (e.Data is null) return;
+            session.Append("err", e.Data);
             try { lock (errLock) File.AppendAllText(errPath, e.Data + Environment.NewLine); } catch { }
+        };
+        child.Exited += (_, _) =>
+        {
+            int? code = null;
+            try { code = child.ExitCode; } catch { }
+            session.IsManagedRunning = false;
+            session.ActivePid = null;
+            session.Append("sys", $"[CONTAINER EXITED] {profile.DisplayName}  EXIT={code?.ToString() ?? "?"}");
+            _managedPids.TryRemove(child.Id, out _);
+            _cmdLineCache.TryRemove(child.Id, out _);
+            try { child.Dispose(); } catch { }
         };
         child.BeginOutputReadLine();
         child.BeginErrorReadLine();

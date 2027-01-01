@@ -1,22 +1,29 @@
 using System.Drawing;
 using System.IO;
+using System.Text;
 using System.Windows;
 using System.Windows.Controls;
+using System.Windows.Documents;
 using System.Windows.Forms;
 using System.Windows.Media;
 using System.Windows.Media.Imaging;
+using System.Windows.Shapes;
 using System.Windows.Threading;
 using STLauncher.Core;
 using Brush = System.Windows.Media.Brush;
 using Brushes = System.Windows.Media.Brushes;
 using Button = System.Windows.Controls.Button;
 using CheckBox = System.Windows.Controls.CheckBox;
+using Clipboard = System.Windows.Clipboard;
 using ComboBox = System.Windows.Controls.ComboBox;
 using MessageBox = System.Windows.MessageBox;
 using Orientation = System.Windows.Controls.Orientation;
 using PasswordBox = System.Windows.Controls.PasswordBox;
 using RadioButton = System.Windows.Controls.RadioButton;
+using Rectangle = System.Windows.Shapes.Rectangle;
+using RichTextBox = System.Windows.Controls.RichTextBox;
 using TextBox = System.Windows.Controls.TextBox;
+using Path = System.IO.Path;
 
 namespace STLauncher.App;
 
@@ -40,8 +47,16 @@ public partial class MainWindow : Window
     private string _activeTab = "extensions";
     private readonly HashSet<string> _startingIds = new(StringComparer.OrdinalIgnoreCase);
 
+    // 托管终端（Docker Logs 风格）状态
+    private string? _consoleProfileId;
+    private ManagedConsoleSession? _subscribedConsole;
+    private RichTextBox? _consoleRtb;
+    private bool _consoleFollow = true;
+    private bool _consoleOnlyErr;
+    private string _consoleFilter = string.Empty;
+
     // 批量分发状态
-    private string _bcMode = "sync"; // "sync" | "upload" | "quickApi" | "extBatch"
+    private string _bcMode = "sync";
     private string _bcSourceId = "main";
     private readonly HashSet<string> _bcTargets = new(StringComparer.OrdinalIgnoreCase);
     private bool _bcSyncApi;
@@ -73,11 +88,9 @@ public partial class MainWindow : Window
         InitTrayIcon();
 
         _pollTimer = new DispatcherTimer { Interval = TimeSpan.FromSeconds(4) };
-        _pollTimer.Tick += (_, _) =>
-        {
-            RefreshRuntimeOnly();
-        };
+        _pollTimer.Tick += (_, _) => RefreshRuntimeOnly();
 
+        SourceInitialized += (_, _) => ThemeManager.ApplySmallWindowCorners(this);
         Loaded += (_, _) =>
         {
             RefreshAll();
@@ -89,15 +102,18 @@ public partial class MainWindow : Window
             {
                 e.Cancel = true;
                 Hide();
-                _trayIcon?.ShowBalloonTip(1500, "ST-Launcher", "已最小化到系统托盘，右键图标可快速管理或退出。", ToolTipIcon.Info);
+                _trayIcon?.ShowBalloonTip(1500, "ST-Launcher", "已缩至系统托盘，右键可快速管理或退出。", ToolTipIcon.Info);
             }
             else
             {
+                DetachConsoleSubscription();
                 _pollTimer.Stop();
                 if (_trayIcon is not null) { _trayIcon.Visible = false; _trayIcon.Dispose(); }
             }
         };
     }
+
+    private Brush Res(string key) => (Brush)FindResource(key);
 
     private void InitTrayIcon()
     {
@@ -127,17 +143,18 @@ public partial class MainWindow : Window
     private async Task StopAllRunningAsync()
     {
         foreach (var p in _profiles.Where(x => x.Runtime.Running && x.Runtime.Pid.HasValue).ToList())
-        {
             await _pm.StopAsync(p.Runtime.Pid!.Value);
-        }
         Dispatcher.Invoke(RefreshAll);
     }
 
-    private void SetStatus(string msg) => TxtStatusBar.Text = $"{DateTime.Now:HH:mm:ss}  {msg}";
+    private void SetStatus(string msg) => TxtStatusBar.Text = $"{DateTime.Now:HH:mm:ss} // {msg}";
 
     private void RefreshAll()
     {
         _cfg = _store.Load();
+        ThemeManager.Apply(_cfg.Theme);
+        BtnThemeToggle.Content = ThemeManager.CurrentTheme == ThemeManager.ThemeSlate ? "THEME // 浅" : "THEME // 暗";
+
         _runtime = _store.GetStRuntimeInfo(_cfg);
         var scanned = StScanner.ScanAllProfiles(_store, _cfg);
         var matched = _pm.RefreshRuntime(scanned);
@@ -148,6 +165,8 @@ public partial class MainWindow : Window
 
         if (_selectedId is null || !_profiles.Any(p => p.Id == _selectedId))
             _selectedId = _profiles.FirstOrDefault()?.Id;
+        if (_consoleProfileId is null || !_profiles.Any(p => p.Id == _consoleProfileId))
+            _consoleProfileId = _selectedId;
         if (!_profiles.Any(p => p.Id == _bcSourceId))
             _bcSourceId = _profiles.FirstOrDefault()?.Id ?? "main";
         if (!_profiles.Any(p => p.Id == _diffBaseId))
@@ -167,35 +186,35 @@ public partial class MainWindow : Window
     private void RenderTopbarAndSidebar()
     {
         TxtStVersion.Text = _runtime.Valid
-            ? $"ST v{_runtime.Version ?? "?"} · {(_runtime.StMode == "copy" ? "便携副本" : "引用本体")}"
-            : "⚠ 未绑定有效酒馆本体";
-        TxtSuggestedPort.Text = $"空闲推荐: :{_suggestedPort}";
-        TxtProfileCount.Text = _profiles.Count.ToString();
+            ? $"// ST v{_runtime.Version ?? "?"} · {(_runtime.StMode == "copy" ? "PORTABLE" : "REF")}"
+            : "// UNBOUND";
+        TxtSuggestedPort.Text = $"NEXT PORT // :{_suggestedPort}";
+        TxtProfileCount.Text = $" [{_profiles.Count:D2}]";
 
-        // 导航高亮
-        foreach (var (btn, tag) in new[] { (NavInstances, "instances"), (NavBroadcast, "broadcast"), (NavDiff, "diff"), (NavArchives, "archives"), (NavSettings, "settings") })
+        // 导航高亮（0px 直角 + 2px 酸黄左竖条）
+        var navs = new[] { (NavInstances, "instances"), (NavConsole, "console"), (NavBroadcast, "broadcast"), (NavDiff, "diff"), (NavArchives, "archives"), (NavSettings, "settings") };
+        foreach (var (btn, tag) in navs)
         {
             var active = _activeView == tag;
-            btn.Background = active ? (Brush)FindResource("AccentSoftBrush") : Brushes.Transparent;
-            btn.Foreground = active ? Dialogs.BrushFromHex("#6EE7B7") : (Brush)FindResource("TextSubBrush");
-            btn.BorderBrush = active ? Dialogs.BrushFromHex("#4410B981") : Brushes.Transparent;
+            btn.Background = active ? Res("BgHoverBrush") : Brushes.Transparent;
+            btn.Foreground = active ? Res("TextPrimaryBrush") : Res("TextSubBrush");
+            btn.BorderBrush = active ? Res("AccentBrightBrush") : Brushes.Transparent;
+            btn.FontWeight = active ? FontWeights.SemiBold : FontWeights.Normal;
         }
 
-        // 顶栏监听端口条
+        // 顶栏实时监听端口条（简洁锋利无气泡）
         PortsStripPanel.Children.Clear();
-        PortsStripPanel.Children.Add(new TextBlock
-        {
-            Text = $"运行中端口 ({_profiles.Count(p => p.Runtime.Running) + _unmanaged.Count})",
-            FontSize = 11.5,
-            FontWeight = FontWeights.Bold,
-            Foreground = (Brush)FindResource("TextMutedBrush"),
-            VerticalAlignment = VerticalAlignment.Center,
-            Margin = new Thickness(0, 0, 10, 0),
-        });
         var runningList = _profiles.Where(p => p.Runtime.Running).ToList();
         if (runningList.Count == 0 && _unmanaged.Count == 0)
         {
-            PortsStripPanel.Children.Add(new TextBlock { Text = "当前没有运行中的酒馆实例", FontSize = 12, Foreground = (Brush)FindResource("TextMutedBrush"), VerticalAlignment = VerticalAlignment.Center });
+            PortsStripPanel.Children.Add(new TextBlock
+            {
+                Text = "IDLE // 无活跃端口",
+                FontFamily = new System.Windows.Media.FontFamily("Cascadia Mono, Consolas"),
+                FontSize = 11.5,
+                Foreground = Res("TextMutedBrush"),
+                VerticalAlignment = VerticalAlignment.Center,
+            });
         }
         else
         {
@@ -203,35 +222,32 @@ public partial class MainWindow : Window
             {
                 var chip = new Button
                 {
-                    Content = $"● {rp.DisplayName} :{rp.Runtime.ActivePort} ({(rp.Runtime.Source == "launcher" ? "启动器" : "外部终端")})",
-                    Background = (Brush)FindResource("AccentSoftBrush"),
-                    BorderBrush = Dialogs.BrushFromHex("#6610B981"),
-                    BorderThickness = new Thickness(1),
-                    Foreground = Dialogs.BrushFromHex("#A7F3D0"),
+                    Content = $"● {rp.DisplayName} :{rp.Runtime.ActivePort}",
+                    Style = (Style)FindResource("BaseBtn"),
+                    FontFamily = new System.Windows.Media.FontFamily("Cascadia Mono, Consolas"),
                     FontSize = 11.5,
-                    Padding = new Thickness(9, 3, 9, 3),
-                    Margin = new Thickness(0, 2, 6, 2),
-                    Cursor = System.Windows.Input.Cursors.Hand,
+                    Padding = new Thickness(8, 2, 8, 2),
+                    Margin = new Thickness(0, 0, 6, 0),
+                    BorderBrush = Res("StatusOnBrush"),
+                    Foreground = Res("TextPrimaryBrush"),
                 };
-                chip.Click += (_, _) => { _selectedId = rp.Id; _activeView = "instances"; RenderTopbarAndSidebar(); RenderActiveView(); };
+                chip.Click += (_, _) => { _consoleProfileId = rp.Id; _activeView = "console"; RenderTopbarAndSidebar(); RenderActiveView(); };
                 PortsStripPanel.Children.Add(chip);
             }
             foreach (var o in _unmanaged)
             {
                 PortsStripPanel.Children.Add(new Border
                 {
-                    Background = (Brush)FindResource("AmberSoftBrush"),
-                    BorderBrush = Dialogs.BrushFromHex("#66F59E0B"),
+                    BorderBrush = Res("WarnBrush"),
                     BorderThickness = new Thickness(1),
-                    CornerRadius = new CornerRadius(99),
-                    Padding = new Thickness(9, 3, 9, 3),
-                    Margin = new Thickness(0, 2, 6, 2),
-                    Child = new TextBlock { Text = $"● 未托管 ST PID {o.Pid}", FontSize = 11.5, Foreground = Dialogs.BrushFromHex("#FDE68A") },
+                    Padding = new Thickness(8, 2, 8, 2),
+                    Margin = new Thickness(0, 0, 6, 0),
+                    Child = new TextBlock { Text = $"● EXT PID {o.Pid}", FontFamily = new System.Windows.Media.FontFamily("Cascadia Mono, Consolas"), FontSize = 11, Foreground = Res("WarnBrush") },
                 });
             }
         }
 
-        // 左侧实例列表
+        // 左侧实例列表（01 Main  :12600）
         ProfileListPanel.Children.Clear();
         var kw = TxtProfileSearch.Text.Trim();
         var filtered = _profiles.Where(p => string.IsNullOrEmpty(kw)
@@ -239,66 +255,84 @@ public partial class MainWindow : Window
             || p.Id.Contains(kw, StringComparison.OrdinalIgnoreCase)
             || p.Port.ToString().Contains(kw)).ToList();
 
-        foreach (var p in filtered)
+        for (var i = 0; i < filtered.Count; i++)
         {
-            var isSelected = _activeView == "instances" && p.Id == _selectedId;
-            var card = new Border
+            var p = filtered[i];
+            var isSelected = (_activeView == "instances" && p.Id == _selectedId)
+                             || (_activeView == "console" && p.Id == _consoleProfileId);
+            var row = new Border
             {
-                Background = isSelected ? Dialogs.BrushFromHex("#2610B981") : Dialogs.BrushFromHex("#0AFFFFFF"),
-                BorderBrush = isSelected ? Dialogs.BrushFromHex("#7710B981") : Brushes.Transparent,
-                BorderThickness = new Thickness(1),
-                CornerRadius = new CornerRadius(9),
-                Padding = new Thickness(9, 8, 9, 8),
-                Margin = new Thickness(0, 0, 0, 5),
+                Background = isSelected ? Res("BgHoverBrush") : Brushes.Transparent,
+                BorderBrush = isSelected ? Res("AccentBrightBrush") : Res("BorderBrushSubtle"),
+                BorderThickness = isSelected ? new Thickness(2, 0, 0, 1) : new Thickness(0, 0, 0, 1),
+                Padding = new Thickness(12, 11, 14, 11),
                 Cursor = System.Windows.Input.Cursors.Hand,
             };
             var dp = new DockPanel();
-            var icon = new Border
+            var rightStack = new StackPanel { Orientation = Orientation.Horizontal, VerticalAlignment = VerticalAlignment.Center };
+            rightStack.Children.Add(new Rectangle
             {
-                Width = 34,
-                Height = 34,
-                CornerRadius = new CornerRadius(8),
-                Background = Dialogs.BrushFromHex(p.Color),
-                Margin = new Thickness(0, 0, 10, 0),
-                Child = new TextBlock
-                {
-                    Text = (p.DisplayName.Length > 0 ? p.DisplayName[..1] : "?").ToUpperInvariant(),
-                    FontWeight = FontWeights.ExtraBold,
-                    Foreground = Brushes.White,
-                    HorizontalAlignment = System.Windows.HorizontalAlignment.Center,
-                    VerticalAlignment = VerticalAlignment.Center,
-                },
-            };
-            dp.Children.Add(icon);
-            var info = new StackPanel { VerticalAlignment = VerticalAlignment.Center };
-            info.Children.Add(new TextBlock
-            {
-                Text = p.IsMain ? $"{p.DisplayName}  [MAIN]" : p.DisplayName,
-                FontWeight = FontWeights.SemiBold,
-                FontSize = 13,
-                TextTrimming = TextTrimming.CharacterEllipsis,
+                Width = 6,
+                Height = 6,
+                Fill = p.Runtime.Running ? Res("StatusOnBrush") : (p.Runtime.Conflicts.Count > 0 ? Res("WarnBrush") : Res("StatusOffBrush")),
+                Margin = new Thickness(0, 0, 7, 0),
             });
-            var statusColor = p.Runtime.Running ? "#6EE7B7" : (p.Runtime.Conflicts.Count > 0 ? "#FBBF24" : "#9AA8BD");
-            var statusText = p.Runtime.Running
-                ? $"● :{p.Runtime.ActivePort} {(p.Runtime.Source == "launcher" ? "运行中" : "外部运行")}"
-                : $"○ :{p.Port}{(p.Runtime.Conflicts.Count > 0 ? " 冲突" : "")}";
-            info.Children.Add(new TextBlock { Text = statusText, FontSize = 11.5, FontFamily = new System.Windows.Media.FontFamily("Consolas"), Foreground = Dialogs.BrushFromHex(statusColor) });
-            dp.Children.Add(info);
-            card.Child = dp;
-            card.MouseLeftButtonUp += (_, _) =>
+            rightStack.Children.Add(new TextBlock
             {
-                _selectedId = p.Id;
-                _activeView = "instances";
+                Text = $":{p.Port}",
+                FontFamily = new System.Windows.Media.FontFamily("Cascadia Mono, Consolas"),
+                FontSize = 12,
+                Foreground = p.Runtime.Running ? Res("TextPrimaryBrush") : Res("TextMutedBrush"),
+            });
+            DockPanel.SetDock(rightStack, Dock.Right);
+            dp.Children.Add(rightStack);
+
+            var leftStack = new StackPanel { Orientation = Orientation.Horizontal, VerticalAlignment = VerticalAlignment.Center };
+            leftStack.Children.Add(new TextBlock
+            {
+                Text = $"{i + 1:D2}",
+                FontFamily = new System.Windows.Media.FontFamily("Cascadia Mono, Consolas"),
+                FontSize = 11.5,
+                Foreground = isSelected ? Res("AccentBrush") : Res("TextMutedBrush"),
+                Margin = new Thickness(0, 0, 9, 0),
+            });
+            leftStack.Children.Add(new TextBlock
+            {
+                Text = p.DisplayName,
+                FontSize = 13,
+                FontWeight = isSelected ? FontWeights.SemiBold : FontWeights.Normal,
+                Foreground = isSelected ? Res("TextPrimaryBrush") : Res("TextSubBrush"),
+                TextTrimming = TextTrimming.CharacterEllipsis,
+                MaxWidth = 126,
+            });
+            dp.Children.Add(leftStack);
+            row.Child = dp;
+            row.MouseLeftButtonUp += (_, _) =>
+            {
+                if (_activeView == "console") _consoleProfileId = p.Id;
+                else { _selectedId = p.Id; _activeView = "instances"; }
                 RenderTopbarAndSidebar();
                 RenderActiveView();
             };
-            ProfileListPanel.Children.Add(card);
+            ProfileListPanel.Children.Add(row);
         }
     }
 
     private void RenderActiveView()
     {
+        if (_activeView == "console")
+        {
+            MainScrollViewer.Visibility = Visibility.Collapsed;
+            ConsoleHostGrid.Visibility = Visibility.Visible;
+            RenderConsoleView();
+            return;
+        }
+
+        DetachConsoleSubscription();
+        ConsoleHostGrid.Visibility = Visibility.Collapsed;
+        MainScrollViewer.Visibility = Visibility.Visible;
         MainContentPanel.Children.Clear();
+
         switch (_activeView)
         {
             case "instances": RenderInstancesView(); break;
@@ -309,17 +343,17 @@ public partial class MainWindow : Window
         }
     }
 
-    // ==================== 视图 1：实例总览 ====================
+    // ==================== 01 实例总览（无缝 1px 账本 + 极淡点阵 Hero） ====================
 
     private void RenderInstancesView()
     {
         var p = _profiles.FirstOrDefault(x => x.Id == _selectedId);
         if (p is null)
         {
-            var empty = new Border { Style = (Style)FindResource("CardBorder") };
+            var empty = new Border { Padding = new Thickness(28), BorderBrush = Res("BorderBrushSubtle"), BorderThickness = new Thickness(0, 0, 0, 1) };
             var sp = new StackPanel();
-            sp.Children.Add(new TextBlock { Text = "尚未接入有效的 SillyTavern 本体", FontSize = 18, FontWeight = FontWeights.Bold });
-            sp.Children.Add(new TextBlock { Text = "请先点击左侧「导入与设置」，选择或导入一个 SillyTavern 目录喵。", Foreground = (Brush)FindResource("TextSubBrush"), Margin = new Thickness(0, 6, 0, 14) });
+            sp.Children.Add(new TextBlock { Text = "尚未接入有效的 SillyTavern 本体", FontSize = 19, FontWeight = FontWeights.Bold });
+            sp.Children.Add(new TextBlock { Text = "请先切换到「06 导入与设置」，绑定或导入一个 SillyTavern 目录喵。", Foreground = Res("TextSubBrush"), Margin = new Thickness(0, 6, 0, 16) });
             var go = new Button { Content = "前往导入与设置", Style = (Style)FindResource("PrimaryBtn"), HorizontalAlignment = System.Windows.HorizontalAlignment.Left };
             go.Click += (_, _) => { _activeView = "settings"; RenderTopbarAndSidebar(); RenderActiveView(); };
             sp.Children.Add(go);
@@ -330,38 +364,45 @@ public partial class MainWindow : Window
 
         ProfileAssets assets;
         try { assets = StScanner.ScanProfileAssets(_store, _cfg, p.Id); }
-        catch (Exception ex) { MainContentPanel.Children.Add(new TextBlock { Text = $"扫描失败：{ex.Message}", Foreground = Dialogs.BrushFromHex("#FB7185") }); return; }
+        catch (Exception ex) { MainContentPanel.Children.Add(new TextBlock { Text = $"扫描失败：{ex.Message}", Margin = new Thickness(24), Foreground = Res("DangerBrush") }); return; }
 
-        // Hero 启动卡片
-        var hero = new Border
+        var idxStr = $"{Math.Max(1, _profiles.FindIndex(x => x.Id == p.Id) + 1):D2}";
+
+        // Hero 头部（极淡工程点阵 + 左上 8x8 酸黄 L 型微角标 + 斜切角主按钮）
+        var hero = new Grid { Background = Res("HeroDotPatternBrush") };
+        var heroBorder = new Border { BorderBrush = Res("BorderBrushSubtle"), BorderThickness = new Thickness(0, 0, 0, 1), Padding = new Thickness(26, 22, 26, 22) };
+        var heroInner = new Grid();
+
+        // 左上微角标（30% 终末地味点睛，克制又帅！）
+        var cornerL = new System.Windows.Shapes.Path
         {
-            Background = Dialogs.BrushFromHex("#162235"),
-            BorderBrush = (Brush)FindResource("BorderBrushStrong"),
-            BorderThickness = new Thickness(1),
-            CornerRadius = new CornerRadius(14),
-            Padding = new Thickness(22),
-            Margin = new Thickness(0, 0, 0, 14),
+            Data = Geometry.Parse("M 0,9 L 0,0 L 9,0"),
+            Stroke = Res("AccentBrightBrush"),
+            StrokeThickness = 1.6,
+            HorizontalAlignment = System.Windows.HorizontalAlignment.Left,
+            VerticalAlignment = VerticalAlignment.Top,
+            Margin = new Thickness(-14, -12, 0, 0),
         };
-        var heroStack = new StackPanel();
+        heroInner.Children.Add(cornerL);
+
         var topDock = new DockPanel();
         var cta = new StackPanel { Orientation = Orientation.Horizontal, VerticalAlignment = VerticalAlignment.Center };
         if (p.Runtime.Running)
         {
-            var openBtn = MakeBtn("↗ 打开酒馆", "CyanBtn", 0, 18, 10);
+            var openBtn = MakeBtn("打开酒馆 ↗", "PrimaryBtn", 0, 20, 9);
             openBtn.Click += (_, _) => SafeRun(() => ProcessManager.OpenBrowser(p.Runtime.Url));
-            var restartBtn = MakeBtn("↻ 重启", "BaseBtn", 8, 14, 10);
+            var consBtn = MakeBtn("终端", "BaseBtn", 8, 14, 9);
+            consBtn.Click += (_, _) => { _consoleProfileId = p.Id; _activeView = "console"; RenderTopbarAndSidebar(); RenderActiveView(); };
+            var restartBtn = MakeBtn("重启", "BaseBtn", 6, 14, 9);
             restartBtn.Click += async (_, _) => await RestartProfileAsync(p);
-            var stopBtn = MakeBtn("■ 停止", "DangerBtn", 8, 18, 10);
+            var stopBtn = MakeBtn("停止", "DangerBtn", 6, 14, 9);
             stopBtn.Click += async (_, _) => await StopProfileAsync(p);
-            cta.Children.Add(openBtn);
-            cta.Children.Add(restartBtn);
-            cta.Children.Add(stopBtn);
+            cta.Children.Add(openBtn); cta.Children.Add(consBtn); cta.Children.Add(restartBtn); cta.Children.Add(stopBtn);
         }
         else
         {
             var isStarting = _startingIds.Contains(p.Id);
-            var startBtn = MakeBtn(isStarting ? "⏳ 启动中…" : "▶ 一键启动", "PrimaryBtn", 0, 26, 11);
-            startBtn.FontSize = 14.5;
+            var startBtn = MakeBtn(isStarting ? "启动中…" : "启动实例", "PrimaryBtn", 0, 26, 10);
             startBtn.IsEnabled = !isStarting;
             startBtn.Click += async (_, _) => await StartProfileAsync(p);
             cta.Children.Add(startBtn);
@@ -369,319 +410,573 @@ public partial class MainWindow : Window
         DockPanel.SetDock(cta, Dock.Right);
         topDock.Children.Add(cta);
 
-        var idStack = new StackPanel { Orientation = Orientation.Horizontal };
-        idStack.Children.Add(new Border
-        {
-            Width = 56,
-            Height = 56,
-            CornerRadius = new CornerRadius(13),
-            Background = Dialogs.BrushFromHex(p.Color),
-            Margin = new Thickness(0, 0, 15, 0),
-            Child = new TextBlock { Text = (p.DisplayName.Length > 0 ? p.DisplayName[..1] : "?").ToUpperInvariant(), FontSize = 22, FontWeight = FontWeights.ExtraBold, Foreground = Brushes.White, HorizontalAlignment = System.Windows.HorizontalAlignment.Center, VerticalAlignment = VerticalAlignment.Center },
-        });
         var titleSp = new StackPanel { VerticalAlignment = VerticalAlignment.Center };
+        var titleRow = new StackPanel { Orientation = Orientation.Horizontal, VerticalAlignment = VerticalAlignment.Center };
+        titleRow.Children.Add(new Border
+        {
+            Background = Res("IndexChipBgBrush"),
+            Padding = new Thickness(7, 2, 7, 2),
+            Margin = new Thickness(0, 0, 10, 0),
+            VerticalAlignment = VerticalAlignment.Center,
+            Child = new TextBlock { Text = idxStr, FontFamily = new System.Windows.Media.FontFamily("Cascadia Mono, Consolas"), FontSize = 12, FontWeight = FontWeights.SemiBold, Foreground = Res("TextSubBrush") },
+        });
+        titleRow.Children.Add(new TextBlock { Text = p.DisplayName, FontSize = 26, FontWeight = FontWeights.Bold, Foreground = Res("TextPrimaryBrush"), VerticalAlignment = VerticalAlignment.Center });
+        titleRow.Children.Add(new Border
+        {
+            BorderBrush = Res("BorderBrushSubtle"),
+            BorderThickness = new Thickness(1),
+            Padding = new Thickness(8, 2, 8, 2),
+            Margin = new Thickness(12, 0, 10, 0),
+            VerticalAlignment = VerticalAlignment.Center,
+            Child = new TextBlock { Text = $":{((p.Runtime.Running ? p.Runtime.ActivePort : p.Port))}", FontFamily = new System.Windows.Media.FontFamily("Cascadia Mono, Consolas"), FontSize = 12, Foreground = Res("TextSubBrush") },
+        });
+        titleRow.Children.Add(new StackPanel
+        {
+            Orientation = Orientation.Horizontal,
+            VerticalAlignment = VerticalAlignment.Center,
+            Children =
+            {
+                new Rectangle { Width = 6, Height = 6, Fill = p.Runtime.Running ? Res("StatusOnBrush") : Res("StatusOffBrush"), Margin = new Thickness(0, 0, 6, 0) },
+                new TextBlock { Text = p.Runtime.Running ? $"运行中 · PID {p.Runtime.Pid}" : "未启动", FontSize = 12, Foreground = p.Runtime.Running ? Res("TextPrimaryBrush") : Res("TextMutedBrush") },
+            }
+        });
+        titleSp.Children.Add(titleRow);
         titleSp.Children.Add(new TextBlock
         {
-            Text = $"{p.DisplayName}  :{(p.Runtime.Running ? p.Runtime.ActivePort : p.Port)}{(p.Runtime.Running ? $"  (运行中 · PID {p.Runtime.Pid})" : "  (未启动)")}",
-            FontSize = 20,
-            FontWeight = FontWeights.Bold,
+            Text = $"// {p.ProfileDir}{(string.IsNullOrWhiteSpace(p.Note) ? "" : $"   ·   {p.Note}")}",
+            FontFamily = new System.Windows.Media.FontFamily("Cascadia Mono, Consolas"),
+            FontSize = 12,
+            Foreground = Res("TextMutedBrush"),
+            Margin = new Thickness(0, 8, 0, 0),
         });
-        if (!string.IsNullOrWhiteSpace(p.Note))
-            titleSp.Children.Add(new TextBlock { Text = p.Note, Foreground = (Brush)FindResource("TextSubBrush"), Margin = new Thickness(0, 2, 0, 0) });
-        titleSp.Children.Add(new TextBlock { Text = p.ProfileDir, FontSize = 11.5, FontFamily = new System.Windows.Media.FontFamily("Consolas"), Foreground = (Brush)FindResource("TextMutedBrush"), Margin = new Thickness(0, 3, 0, 0) });
-        idStack.Children.Add(titleSp);
-        topDock.Children.Add(idStack);
-        heroStack.Children.Add(topDock);
+        topDock.Children.Add(titleSp);
+        heroInner.Children.Add(topDock);
+        heroBorder.Child = heroInner;
+        hero.Children.Add(heroBorder);
+        MainContentPanel.Children.Add(hero);
 
         if (p.Runtime.Conflicts.Count > 0)
         {
             foreach (var c in p.Runtime.Conflicts)
             {
-                heroStack.Children.Add(new Border
+                MainContentPanel.Children.Add(new Border
                 {
-                    Background = (Brush)FindResource("AmberSoftBrush"),
-                    BorderBrush = Dialogs.BrushFromHex("#66F59E0B"),
-                    BorderThickness = new Thickness(1),
-                    CornerRadius = new CornerRadius(8),
-                    Padding = new Thickness(12, 8, 12, 8),
-                    Margin = new Thickness(0, 12, 0, 0),
-                    Child = new TextBlock { Text = $"⚠ 端口冲突：{c.Message}", Foreground = Dialogs.BrushFromHex("#FDE68A"), FontSize = 12.5 },
+                    Background = Res("WarnSoftBrush"),
+                    BorderBrush = Res("WarnBrush"),
+                    BorderThickness = new Thickness(0, 0, 0, 1),
+                    Padding = new Thickness(26, 9, 26, 9),
+                    Child = new TextBlock { Text = $"⚠ 端口冲突 // {c.Message}", Foreground = Res("WarnBrush"), FontSize = 12.5 },
                 });
             }
         }
 
-        // 操作栏
-        var bar = new DockPanel { Margin = new Thickness(0, 14, 0, 0) };
-        var leftActs = new WrapPanel();
-        var editBtn = MakeBtn("✎ 编辑 / 改端口", "BaseBtn", 0, 10, 5);
-        editBtn.Click += (_, _) => { if (Dialogs.ShowEditDialog(this, p, _svc, _profiles)) { SetStatus($"已更新「{p.DisplayName}」"); RefreshAll(); } };
-        var cloneBtn = MakeBtn("⧉ 克隆档", "BaseBtn", 6, 10, 5);
-        cloneBtn.Click += (_, _) => { var c = Dialogs.ShowCloneDialog(this, p, _svc, _suggestedPort); if (c is not null) { _selectedId = c.Id; SetStatus($"已克隆「{c.DisplayName}」"); RefreshAll(); } };
-        var bkBtn = MakeBtn("🛡 备份 / 回滚", "BaseBtn", 6, 10, 5);
-        bkBtn.Click += (_, _) => Dialogs.ShowBackupsDialog(this, p, _svc, RefreshAll);
-        var logBtn = MakeBtn("▤ 日志", "BaseBtn", 6, 10, 5);
-        logBtn.Click += (_, _) => Dialogs.ShowLogsDialog(this, p, _runtime.StDir);
-        var batBtn = MakeBtn("📄 生成启动脚本", "BaseBtn", 6, 10, 5);
-        batBtn.Click += (_, _) => SafeRun(() => { var path = _svc.GenerateLaunchBatFile(p.Id); SetStatus($"已生成 {path}"); MessageBox.Show(this, $"启动脚本已生成：\n{path}", "成功", MessageBoxButton.OK, MessageBoxImage.Information); });
-        var dirBtn = MakeBtn("📁 打开目录", "BaseBtn", 6, 10, 5);
-        dirBtn.Click += (_, _) => SafeRun(() => ProcessManager.OpenFolder(p.ProfileDir));
-        leftActs.Children.Add(editBtn); leftActs.Children.Add(cloneBtn); leftActs.Children.Add(bkBtn);
-        leftActs.Children.Add(logBtn); leftActs.Children.Add(batBtn); leftActs.Children.Add(dirBtn);
-        bar.Children.Add(leftActs);
-
+        // 工具条（无缝单边底线）
+        var bar = new Border { BorderBrush = Res("BorderBrushSubtle"), BorderThickness = new Thickness(0, 0, 0, 1), Padding = new Thickness(26, 10, 26, 10) };
+        var barDock = new DockPanel();
         if (p.IsMain)
         {
-            var prot = new TextBlock { Text = "主实例受保护不可删除", FontSize = 11.5, Foreground = (Brush)FindResource("TextMutedBrush"), VerticalAlignment = VerticalAlignment.Center };
+            var prot = new TextBlock { Text = "PROTECTED // MAIN", FontFamily = new System.Windows.Media.FontFamily("Cascadia Mono, Consolas"), FontSize = 11.5, Foreground = Res("TextMutedBrush"), VerticalAlignment = VerticalAlignment.Center };
             DockPanel.SetDock(prot, Dock.Right);
-            bar.Children.Add(prot);
+            barDock.Children.Add(prot);
         }
         else
         {
-            var delBtn = MakeBtn("🗑 删除 / 归档", "DangerBtn", 8, 10, 5);
+            var delBtn = MakeBtn("删除 / 归档", "DangerBtn", 8, 12, 5);
             delBtn.Click += (_, _) =>
             {
                 if (p.Runtime.Running) { MessageBox.Show(this, "该实例正在运行，请先停止后再删除。", "提示", MessageBoxButton.OK, MessageBoxImage.Warning); return; }
                 var (ok, perm) = Dialogs.ShowDeleteDialog(this, p);
                 if (!ok) return;
-                SafeRun(() => { _svc.DeleteProfile(p.Id, perm); _selectedId = null; SetStatus(perm ? $"已彻底删除「{p.DisplayName}」" : $"已归档「{p.DisplayName}」"); RefreshAll(); });
+                SafeRun(() => { _svc.DeleteProfile(p.Id, perm); _selectedId = null; SetStatus(perm ? $"已彻底删除 {p.DisplayName}" : $"已归档 {p.DisplayName}"); RefreshAll(); });
             };
             DockPanel.SetDock(delBtn, Dock.Right);
-            bar.Children.Add(delBtn);
+            barDock.Children.Add(delBtn);
         }
-        heroStack.Children.Add(bar);
-        hero.Child = heroStack;
-        MainContentPanel.Children.Add(hero);
+        var acts = new WrapPanel();
+        var editBtn = MakeBtn("编辑", "BaseBtn", 0, 12, 5);
+        editBtn.Click += (_, _) => { if (Dialogs.ShowEditDialog(this, p, _svc, _profiles)) { SetStatus($"已更新 {p.DisplayName}"); RefreshAll(); } };
+        var cloneBtn = MakeBtn("克隆", "BaseBtn", 6, 12, 5);
+        cloneBtn.Click += (_, _) => { var c = Dialogs.ShowCloneDialog(this, p, _svc, _suggestedPort); if (c is not null) { _selectedId = c.Id; SetStatus($"已克隆 {c.DisplayName}"); RefreshAll(); } };
+        var bkBtn = MakeBtn("备份 / 回滚", "BaseBtn", 6, 12, 5);
+        bkBtn.Click += (_, _) => Dialogs.ShowBackupsDialog(this, p, _svc, RefreshAll);
+        var logBtn = MakeBtn("托管终端", "BaseBtn", 6, 12, 5);
+        logBtn.Click += (_, _) => { _consoleProfileId = p.Id; _activeView = "console"; RenderTopbarAndSidebar(); RenderActiveView(); };
+        var batBtn = MakeBtn("生成脚本", "BaseBtn", 6, 12, 5);
+        batBtn.Click += (_, _) => SafeRun(() => { var path = _svc.GenerateLaunchBatFile(p.Id); SetStatus($"已生成 {path}"); MessageBox.Show(this, $"启动脚本已生成：\n{path}", "成功", MessageBoxButton.OK, MessageBoxImage.Information); });
+        var dirBtn = MakeBtn("打开目录", "BaseBtn", 6, 12, 5);
+        dirBtn.Click += (_, _) => SafeRun(() => ProcessManager.OpenFolder(p.ProfileDir));
+        acts.Children.Add(editBtn); acts.Children.Add(cloneBtn); acts.Children.Add(bkBtn);
+        acts.Children.Add(logBtn); acts.Children.Add(batBtn); acts.Children.Add(dirBtn);
+        barDock.Children.Add(acts);
+        bar.Child = barDock;
+        MainContentPanel.Children.Add(bar);
 
-        // 6 张统计卡片
-        var statsGrid = new Grid { Margin = new Thickness(0, 0, 0, 14) };
+        // 无缝 6 格账本条（零悬浮卡片，顶部 2px 酸黄选中条）
+        var statsGrid = new Grid();
         for (var i = 0; i < 6; i++) statsGrid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
         var stats = new (string Key, string Label, int Val)[]
         {
-            ("extensions", "已启用拓展", assets.Extensions.Count(e => e.Enabled)),
+            ("extensions", "拓展", assets.Extensions.Count(e => e.Enabled)),
             ("characters", "角色卡", assets.Characters.Count),
             ("worlds", "世界书", assets.Worlds.Count),
-            ("presets", "预设 (OAI)", assets.Presets.Count),
-            ("personas", "User (笑脸)", assets.Personas.Count),
-            ("api", "API 密钥数", assets.Api.TotalKeys),
+            ("presets", "预设", assets.Presets.Count),
+            ("personas", "User", assets.Personas.Count),
+            ("api", "API", assets.Api.TotalKeys),
         };
         for (var i = 0; i < stats.Length; i++)
         {
             var st = stats[i];
             var active = _activeTab == st.Key;
-            var card = new Border
+            var cell = new Border
             {
-                Background = active ? (Brush)FindResource("BgCardBrush") : (Brush)FindResource("BgPanelBrush"),
-                BorderBrush = active ? Dialogs.BrushFromHex("#6610B981") : (Brush)FindResource("BorderBrushSubtle"),
-                BorderThickness = new Thickness(1),
-                CornerRadius = new CornerRadius(10),
-                Padding = new Thickness(13, 10, 13, 10),
-                Margin = new Thickness(i == 0 ? 0 : 8, 0, 0, 0),
+                Background = active ? Res("BgHoverBrush") : Brushes.Transparent,
+                BorderBrush = Res("BorderBrushSubtle"),
+                BorderThickness = new Thickness(0, 0, i < 5 ? 1 : 0, 1),
                 Cursor = System.Windows.Input.Cursors.Hand,
-                Child = new StackPanel
-                {
-                    Children =
-                    {
-                        new TextBlock { Text = st.Label, FontSize = 11.5, Foreground = (Brush)FindResource("TextSubBrush") },
-                        new TextBlock { Text = st.Val.ToString(), FontSize = 21, FontWeight = FontWeights.Bold, FontFamily = new System.Windows.Media.FontFamily("Consolas"), Margin = new Thickness(0, 2, 0, 0) },
-                    }
-                }
             };
-            card.MouseLeftButtonUp += (_, _) => { _activeTab = st.Key; RenderActiveView(); };
-            Grid.SetColumn(card, i);
-            statsGrid.Children.Add(card);
+            var inner = new Grid();
+            if (active)
+                inner.Children.Add(new Rectangle { Height = 2, Fill = Res("AccentBrightBrush"), VerticalAlignment = VerticalAlignment.Top });
+            inner.Children.Add(new StackPanel
+            {
+                Margin = new Thickness(18, 14, 14, 14),
+                Children =
+                {
+                    new DockPanel
+                    {
+                        Children =
+                        {
+                            new TextBlock { Text = $"0{i + 1}", FontFamily = new System.Windows.Media.FontFamily("Cascadia Mono, Consolas"), FontSize = 11, Foreground = Res("TextMutedBrush"), Opacity = 0.7 }.Apply(el => DockPanel.SetDock(el, Dock.Right)),
+                            new TextBlock { Text = st.Label, FontSize = 12, Foreground = active ? Res("TextPrimaryBrush") : Res("TextSubBrush") },
+                        }
+                    },
+                    new TextBlock { Text = st.Val.ToString("D2"), FontSize = 22, FontWeight = FontWeights.SemiBold, FontFamily = new System.Windows.Media.FontFamily("Cascadia Mono, Consolas"), Foreground = Res("TextPrimaryBrush"), Margin = new Thickness(0, 4, 0, 0) },
+                }
+            });
+            cell.Child = inner;
+            cell.MouseLeftButtonUp += (_, _) => { _activeTab = st.Key; RenderActiveView(); };
+            Grid.SetColumn(cell, i);
+            statsGrid.Children.Add(cell);
         }
         MainContentPanel.Children.Add(statsGrid);
 
-        // 详情面板
-        var panel = new Border { Style = (Style)FindResource("CardBorder") };
-        var pStack = new StackPanel();
-        var tabsBar = new WrapPanel { Margin = new Thickness(0, 0, 0, 12) };
-        foreach (var (k, label) in new[] { ("extensions", "拓展管理"), ("characters", "角色卡"), ("worlds", "世界书"), ("presets", "预设"), ("personas", "User / Persona"), ("api", "API 概览") })
+        // 下方表格详情区
+        var bodyWrap = new StackPanel { Margin = new Thickness(26, 20, 26, 28) };
+        var sectionTitle = _activeTab switch
         {
-            var isAct = _activeTab == k;
-            var tb = new Button
-            {
-                Content = label,
-                Padding = new Thickness(13, 6, 13, 6),
-                Margin = new Thickness(0, 0, 6, 0),
-                Background = isAct ? (Brush)FindResource("AccentSoftBrush") : Brushes.Transparent,
-                Foreground = isAct ? Dialogs.BrushFromHex("#6EE7B7") : (Brush)FindResource("TextSubBrush"),
-                BorderBrush = isAct ? Dialogs.BrushFromHex("#5510B981") : (Brush)FindResource("BorderBrushSubtle"),
-                BorderThickness = new Thickness(1),
-                Cursor = System.Windows.Input.Cursors.Hand,
-            };
-            tb.Click += (_, _) => { _activeTab = k; RenderActiveView(); };
-            tabsBar.Children.Add(tb);
-        }
-        pStack.Children.Add(tabsBar);
-        pStack.Children.Add(BuildTabContent(p, assets));
-        panel.Child = pStack;
-        MainContentPanel.Children.Add(panel);
+            "extensions" => "拓展管理 // EXTENSIONS",
+            "characters" => "角色卡 // CHARACTERS",
+            "worlds" => "世界书 // WORLDBOOKS",
+            "presets" => "预设 // PRESETS",
+            "personas" => "USER / PERSONA // 笑脸",
+            "api" => "API 密钥与连接 // READONLY",
+            _ => _activeTab,
+        };
+        bodyWrap.Children.Add(new TextBlock
+        {
+            Text = sectionTitle,
+            FontFamily = new System.Windows.Media.FontFamily("Cascadia Mono, Consolas"),
+            FontSize = 12,
+            FontWeight = FontWeights.SemiBold,
+            Foreground = Res("TextSubBrush"),
+            Margin = new Thickness(0, 0, 0, 12),
+        });
+        bodyWrap.Children.Add(BuildTabContent(p, assets));
+        MainContentPanel.Children.Add(bodyWrap);
     }
 
     private UIElement BuildTabContent(ProfileInfo p, ProfileAssets assets)
     {
+        var tableFrame = new Border { BorderBrush = Res("BorderBrushSubtle"), BorderThickness = new Thickness(1) };
         var stack = new StackPanel();
+        tableFrame.Child = stack;
+
         switch (_activeTab)
         {
             case "extensions":
-                if (assets.Extensions.Count == 0) stack.Children.Add(EmptyText("未检测到拓展（在酒馆 public/scripts/extensions/third-party 或档内 extensions 目录放置后即可识别）。"));
-                foreach (var ext in assets.Extensions)
+                if (assets.Extensions.Count == 0) return EmptyText("未检测到拓展（放置于 third-party/ 或档内 extensions/ 即可识别）。");
+                for (var i = 0; i < assets.Extensions.Count; i++)
                 {
-                    var row = MakeListRow();
+                    var ext = assets.Extensions[i];
+                    var row = MakeLedgerRow(i < assets.Extensions.Count - 1);
                     var dp = new DockPanel();
-                    var chk = new CheckBox { Content = ext.Enabled ? "已启用" : "已禁用", IsChecked = ext.Enabled, VerticalAlignment = VerticalAlignment.Center };
-                    chk.Click += (_, _) =>
+                    var toggle = new CheckBox
+                    {
+                        Style = (Style)FindResource("MechanicalToggle"),
+                        IsChecked = ext.Enabled,
+                        VerticalAlignment = VerticalAlignment.Center,
+                    };
+                    toggle.Click += (_, _) =>
                     {
                         var disabled = assets.Extensions.Where(e => !e.Enabled).Select(e => e.DisableKey).ToHashSet(StringComparer.OrdinalIgnoreCase);
-                        if (chk.IsChecked == true) disabled.Remove(ext.DisableKey);
+                        if (toggle.IsChecked == true) disabled.Remove(ext.DisableKey);
                         else disabled.Add(ext.DisableKey);
-                        SafeRun(() => { _svc.UpdateProfile(p.Id, disabledExtensions: disabled); SetStatus($"已切换「{ext.DisplayName}」开关（重启该实例生效）"); RenderActiveView(); });
+                        SafeRun(() => { _svc.UpdateProfile(p.Id, disabledExtensions: disabled); SetStatus($"已切换「{ext.DisplayName}」（重启生效）"); RenderActiveView(); });
                     };
-                    DockPanel.SetDock(chk, Dock.Right);
-                    dp.Children.Add(chk);
-                    dp.Children.Add(new StackPanel
-                    {
-                        Children =
-                        {
-                            new TextBlock { Text = $"{ext.DisplayName}  {(string.IsNullOrEmpty(ext.Version) ? "" : $"v{ext.Version}")}  [{(ext.Scope == "global" ? "全局" : "独立")}]", FontWeight = FontWeights.SemiBold },
-                            new TextBlock { Text = ext.Id, FontSize = 11.5, FontFamily = new System.Windows.Media.FontFamily("Consolas"), Foreground = (Brush)FindResource("TextMutedBrush") },
-                        }
-                    });
+                    DockPanel.SetDock(toggle, Dock.Right);
+                    dp.Children.Add(toggle);
+
+                    var left = new StackPanel { Orientation = Orientation.Horizontal, VerticalAlignment = VerticalAlignment.Center };
+                    left.Children.Add(new TextBlock { Text = $"{i + 1:D2}", FontFamily = new System.Windows.Media.FontFamily("Cascadia Mono, Consolas"), FontSize = 12, Foreground = Res("TextMutedBrush"), Margin = new Thickness(0, 0, 14, 0), VerticalAlignment = VerticalAlignment.Center });
+                    left.Children.Add(new TextBlock { Text = ext.DisplayName, FontSize = 13.5, FontWeight = FontWeights.SemiBold, Foreground = Res("TextPrimaryBrush"), Margin = new Thickness(0, 0, 12, 0), VerticalAlignment = VerticalAlignment.Center });
+                    left.Children.Add(new TextBlock { Text = ext.Id, FontFamily = new System.Windows.Media.FontFamily("Cascadia Mono, Consolas"), FontSize = 12, Foreground = Res("TextMutedBrush"), Margin = new Thickness(0, 0, 10, 0), VerticalAlignment = VerticalAlignment.Center });
+                    if (!string.IsNullOrEmpty(ext.Version))
+                        left.Children.Add(new TextBlock { Text = $"v{ext.Version}", FontFamily = new System.Windows.Media.FontFamily("Cascadia Mono, Consolas"), FontSize = 12, Foreground = Res("TextSubBrush"), Margin = new Thickness(0, 0, 10, 0), VerticalAlignment = VerticalAlignment.Center });
+                    left.Children.Add(new TextBlock { Text = ext.Scope == "global" ? "[全局]" : "[独立]", FontFamily = new System.Windows.Media.FontFamily("Cascadia Mono, Consolas"), FontSize = 11.5, Foreground = Res("TextMutedBrush"), VerticalAlignment = VerticalAlignment.Center });
+                    dp.Children.Add(left);
                     row.Child = dp;
                     stack.Children.Add(row);
                 }
-                break;
+                return tableFrame;
 
             case "characters":
-                if (assets.Characters.Count == 0) stack.Children.Add(EmptyText("暂无角色卡"));
-                else
+                if (assets.Characters.Count == 0) return EmptyText("暂无角色卡");
+                var wp = new WrapPanel();
+                foreach (var c in assets.Characters)
                 {
-                    var wp = new WrapPanel();
-                    foreach (var c in assets.Characters)
+                    var card = new Border { Width = 236, Background = Res("BgCardBrush"), BorderBrush = Res("BorderBrushSubtle"), BorderThickness = new Thickness(1), Padding = new Thickness(10), Margin = new Thickness(0, 0, 8, 8) };
+                    var sp = new StackPanel { Orientation = Orientation.Horizontal };
+                    if (c.IsImage) sp.Children.Add(MakeThumb(c.FullPath, 42, 56));
+                    sp.Children.Add(new StackPanel
                     {
-                        var card = new Border { Width = 240, Background = (Brush)FindResource("BgCardBrush"), BorderBrush = (Brush)FindResource("BorderBrushSubtle"), BorderThickness = new Thickness(1), CornerRadius = new CornerRadius(9), Padding = new Thickness(9), Margin = new Thickness(0, 0, 8, 8) };
-                        var sp = new StackPanel { Orientation = Orientation.Horizontal };
-                        if (c.IsImage) sp.Children.Add(MakeThumb(c.FullPath, 42, 56));
-                        sp.Children.Add(new StackPanel
+                        Margin = new Thickness(10, 0, 0, 0),
+                        VerticalAlignment = VerticalAlignment.Center,
+                        Children =
                         {
-                            Margin = new Thickness(10, 0, 0, 0),
-                            VerticalAlignment = VerticalAlignment.Center,
-                            Children =
-                            {
-                                new TextBlock { Text = c.Name, FontWeight = FontWeights.SemiBold, MaxWidth = 165, TextTrimming = TextTrimming.CharacterEllipsis },
-                                new TextBlock { Text = $"{c.Size / 1024.0:F1} KB", FontSize = 11.5, Foreground = (Brush)FindResource("TextMutedBrush") },
-                            }
-                        });
-                        card.Child = sp;
-                        wp.Children.Add(card);
-                    }
-                    stack.Children.Add(wp);
+                            new TextBlock { Text = c.Name, FontWeight = FontWeights.SemiBold, Foreground = Res("TextPrimaryBrush"), MaxWidth = 160, TextTrimming = TextTrimming.CharacterEllipsis },
+                            new TextBlock { Text = $"{c.Size / 1024.0:F1} KB", FontFamily = new System.Windows.Media.FontFamily("Cascadia Mono, Consolas"), FontSize = 11.5, Foreground = Res("TextMutedBrush") },
+                        }
+                    });
+                    card.Child = sp;
+                    wp.Children.Add(card);
                 }
-                break;
+                return wp;
 
             case "worlds":
-                if (assets.Worlds.Count == 0) stack.Children.Add(EmptyText("暂无世界书"));
-                foreach (var w in assets.Worlds)
+                if (assets.Worlds.Count == 0) return EmptyText("暂无世界书");
+                for (var i = 0; i < assets.Worlds.Count; i++)
                 {
-                    var r = MakeListRow();
+                    var w = assets.Worlds[i];
+                    var r = MakeLedgerRow(i < assets.Worlds.Count - 1);
                     r.Child = new DockPanel
                     {
                         Children =
                         {
-                            new TextBlock { Text = $"{w.EntryCount} 条目 · {w.Size / 1024.0:F1} KB", FontFamily = new System.Windows.Media.FontFamily("Consolas"), FontSize = 11.5, Foreground = (Brush)FindResource("TextSubBrush"), VerticalAlignment = VerticalAlignment.Center }.Apply(el => DockPanel.SetDock(el, Dock.Right)),
-                            new TextBlock { Text = $"📘  {w.Name}", FontWeight = FontWeights.SemiBold, VerticalAlignment = VerticalAlignment.Center },
+                            new TextBlock { Text = $"{w.EntryCount} 条目 // {w.Size / 1024.0:F1} KB", FontFamily = new System.Windows.Media.FontFamily("Cascadia Mono, Consolas"), FontSize = 12, Foreground = Res("TextSubBrush") }.Apply(el => DockPanel.SetDock(el, Dock.Right)),
+                            new TextBlock { Text = $"{i + 1:D2}   {w.Name}", FontSize = 13, FontWeight = FontWeights.Medium, Foreground = Res("TextPrimaryBrush") },
                         }
                     };
                     stack.Children.Add(r);
                 }
-                break;
+                return tableFrame;
 
             case "presets":
-                if (assets.Presets.Count == 0) stack.Children.Add(EmptyText("暂无 OpenAI Settings 预设"));
-                foreach (var x in assets.Presets)
+                if (assets.Presets.Count == 0) return EmptyText("暂无 OpenAI Settings 预设");
+                for (var i = 0; i < assets.Presets.Count; i++)
                 {
-                    var r = MakeListRow();
+                    var x = assets.Presets[i];
+                    var r = MakeLedgerRow(i < assets.Presets.Count - 1);
                     r.Child = new DockPanel
                     {
                         Children =
                         {
-                            new TextBlock { Text = $"{x.Size / 1024.0:F1} KB", FontFamily = new System.Windows.Media.FontFamily("Consolas"), FontSize = 11.5, Foreground = (Brush)FindResource("TextSubBrush"), VerticalAlignment = VerticalAlignment.Center }.Apply(el => DockPanel.SetDock(el, Dock.Right)),
-                            new TextBlock { Text = $"🎛  {x.Name}", FontWeight = FontWeights.SemiBold, VerticalAlignment = VerticalAlignment.Center },
+                            new TextBlock { Text = $"{x.Size / 1024.0:F1} KB", FontFamily = new System.Windows.Media.FontFamily("Cascadia Mono, Consolas"), FontSize = 12, Foreground = Res("TextSubBrush") }.Apply(el => DockPanel.SetDock(el, Dock.Right)),
+                            new TextBlock { Text = $"{i + 1:D2}   {x.Name}", FontSize = 13, FontWeight = FontWeights.Medium, Foreground = Res("TextPrimaryBrush") },
                         }
                     };
                     stack.Children.Add(r);
                 }
-                break;
+                return tableFrame;
 
             case "personas":
-                if (assets.Personas.Count == 0) stack.Children.Add(EmptyText("暂无 User / Persona（笑脸）"));
-                else
+                if (assets.Personas.Count == 0) return EmptyText("暂无 User / Persona");
+                var pwp = new WrapPanel();
+                foreach (var u in assets.Personas)
                 {
-                    var wp = new WrapPanel();
-                    foreach (var u in assets.Personas)
+                    var card = new Border { Width = 240, Background = Res("BgCardBrush"), BorderBrush = Res("BorderBrushSubtle"), BorderThickness = new Thickness(1), Padding = new Thickness(10), Margin = new Thickness(0, 0, 8, 8) };
+                    var sp = new StackPanel { Orientation = Orientation.Horizontal };
+                    if (u.HasAvatarFile) sp.Children.Add(MakeThumb(u.FullAvatarPath, 44, 44));
+                    sp.Children.Add(new StackPanel
                     {
-                        var card = new Border { Width = 240, Background = (Brush)FindResource("BgCardBrush"), BorderBrush = (Brush)FindResource("BorderBrushSubtle"), BorderThickness = new Thickness(1), CornerRadius = new CornerRadius(9), Padding = new Thickness(9), Margin = new Thickness(0, 0, 8, 8) };
-                        var sp = new StackPanel { Orientation = Orientation.Horizontal };
-                        if (u.HasAvatarFile) sp.Children.Add(MakeThumb(u.FullAvatarPath, 46, 46));
-                        sp.Children.Add(new StackPanel
+                        Margin = new Thickness(10, 0, 0, 0),
+                        VerticalAlignment = VerticalAlignment.Center,
+                        Children =
                         {
-                            Margin = new Thickness(10, 0, 0, 0),
-                            VerticalAlignment = VerticalAlignment.Center,
-                            Children =
-                            {
-                                new TextBlock { Text = u.IsDefault ? $"{u.Name} [默认]" : u.Name, FontWeight = FontWeights.SemiBold, MaxWidth = 160, TextTrimming = TextTrimming.CharacterEllipsis },
-                                new TextBlock { Text = !string.IsNullOrEmpty(u.Title) ? u.Title : $"{u.DescLength} 字描述", FontSize = 11.5, Foreground = (Brush)FindResource("TextMutedBrush"), MaxWidth = 160, TextTrimming = TextTrimming.CharacterEllipsis },
-                            }
-                        });
-                        card.Child = sp;
-                        wp.Children.Add(card);
-                    }
-                    stack.Children.Add(wp);
+                            new TextBlock { Text = u.IsDefault ? $"{u.Name} [默认]" : u.Name, FontWeight = FontWeights.SemiBold, Foreground = Res("TextPrimaryBrush"), MaxWidth = 160, TextTrimming = TextTrimming.CharacterEllipsis },
+                            new TextBlock { Text = !string.IsNullOrEmpty(u.Title) ? u.Title : $"{u.DescLength} 字", FontSize = 11.5, Foreground = Res("TextMutedBrush"), MaxWidth = 160, TextTrimming = TextTrimming.CharacterEllipsis },
+                        }
+                    });
+                    card.Child = sp;
+                    pwp.Children.Add(card);
                 }
-                break;
+                return pwp;
 
             case "api":
                 var a = assets.Api;
-                stack.Children.Add(new TextBlock
+                var infoRow = MakeLedgerRow(a.Providers.Count > 0);
+                infoRow.Child = new TextBlock
                 {
-                    Text = $"主 API：{a.MainApi}   |   Source：{a.ChatCompletionSource}   |   模型：{a.CustomModel}   |   密钥总数：{a.TotalKeys}\nCustom URL：{a.CustomUrl}",
-                    FontFamily = new System.Windows.Media.FontFamily("Consolas"),
+                    Text = $"MAIN_API: {a.MainApi}   //   SOURCE: {a.ChatCompletionSource}   //   MODEL: {a.CustomModel}   //   KEYS: {a.TotalKeys}\nCUSTOM_URL: {a.CustomUrl}",
+                    FontFamily = new System.Windows.Media.FontFamily("Cascadia Mono, Consolas"),
                     FontSize = 12,
                     LineHeight = 22,
-                    Foreground = (Brush)FindResource("TextSubBrush"),
-                    Margin = new Thickness(0, 0, 0, 12),
-                });
-                stack.Children.Add(new TextBlock { Text = "secrets.json 键摘要（已脱敏，不展示任何明文）", FontWeight = FontWeights.SemiBold, Margin = new Thickness(0, 0, 0, 6) });
-                foreach (var pr in a.Providers)
+                    Foreground = Res("TextSubBrush"),
+                };
+                stack.Children.Add(infoRow);
+                for (var i = 0; i < a.Providers.Count; i++)
                 {
-                    var r = MakeListRow();
+                    var pr = a.Providers[i];
+                    var r = MakeLedgerRow(i < a.Providers.Count - 1);
                     r.Child = new DockPanel
                     {
                         Children =
                         {
-                            new TextBlock { Text = $"{pr.Count} 条 · {string.Join(", ", pr.Labels.Take(4))}", FontSize = 11.5, Foreground = (Brush)FindResource("TextSubBrush"), VerticalAlignment = VerticalAlignment.Center }.Apply(el => DockPanel.SetDock(el, Dock.Right)),
-                            new TextBlock { Text = pr.Provider, FontFamily = new System.Windows.Media.FontFamily("Consolas"), VerticalAlignment = VerticalAlignment.Center },
+                            new TextBlock { Text = $"{pr.Count} 条 · {string.Join(", ", pr.Labels.Take(4))}", FontFamily = new System.Windows.Media.FontFamily("Cascadia Mono, Consolas"), FontSize = 12, Foreground = Res("TextSubBrush") }.Apply(el => DockPanel.SetDock(el, Dock.Right)),
+                            new TextBlock { Text = pr.Provider, FontFamily = new System.Windows.Media.FontFamily("Cascadia Mono, Consolas"), FontSize = 12.5, Foreground = Res("TextPrimaryBrush") },
                         }
                     };
                     stack.Children.Add(r);
                 }
-                if (a.Providers.Count == 0) stack.Children.Add(EmptyText("未检测到 API 密钥"));
-                break;
+                return tableFrame;
         }
-        return stack;
+        return EmptyText("无数据");
     }
 
-    // ==================== 视图 2：批量分发 ====================
+    // ==================== 02 托管终端（Docker Logs 风格实时控制台） ====================
+
+    private void DetachConsoleSubscription()
+    {
+        if (_subscribedConsole is not null)
+        {
+            _subscribedConsole.LineReceived -= OnConsoleLineReceived;
+            _subscribedConsole = null;
+        }
+        _consoleRtb = null;
+    }
+
+    private void RenderConsoleView()
+    {
+        DetachConsoleSubscription();
+        ConsoleHostGrid.Children.Clear();
+        ConsoleHostGrid.RowDefinitions.Clear();
+        ConsoleHostGrid.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
+        ConsoleHostGrid.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
+        ConsoleHostGrid.RowDefinitions.Add(new RowDefinition { Height = new GridLength(1, GridUnitType.Star) });
+
+        var p = _profiles.FirstOrDefault(x => x.Id == _consoleProfileId) ?? _profiles.FirstOrDefault();
+        if (p is null)
+        {
+            ConsoleHostGrid.Children.Add(EmptyText("暂无可托管的实例。"));
+            return;
+        }
+        _consoleProfileId = p.Id;
+
+        // 1. 顶部实例终端切换 Tab 条
+        var tabBar = new Border { Background = Res("BgSidebarBrush"), BorderBrush = Res("BorderBrushSubtle"), BorderThickness = new Thickness(0, 0, 0, 1) };
+        var tabWrap = new WrapPanel();
+        foreach (var pr in _profiles)
+        {
+            var isAct = pr.Id == p.Id;
+            var tb = new Button
+            {
+                Background = isAct ? Res("BgPanelBrush") : Brushes.Transparent,
+                BorderBrush = isAct ? Res("AccentBrightBrush") : Res("BorderBrushSubtle"),
+                BorderThickness = isAct ? new Thickness(0, 2, 1, 0) : new Thickness(0, 0, 1, 0),
+                Foreground = isAct ? Res("TextPrimaryBrush") : Res("TextSubBrush"),
+                Padding = new Thickness(16, 10, 16, 10),
+                Cursor = System.Windows.Input.Cursors.Hand,
+                Content = new StackPanel
+                {
+                    Orientation = Orientation.Horizontal,
+                    Children =
+                    {
+                        new Rectangle { Width = 6, Height = 6, Fill = pr.Runtime.Running ? Res("StatusOnBrush") : Res("StatusOffBrush"), Margin = new Thickness(0, 0, 8, 0) },
+                        new TextBlock { Text = $"{pr.DisplayName}  :{pr.Port}", FontFamily = new System.Windows.Media.FontFamily("Cascadia Mono, Consolas"), FontSize = 12, FontWeight = isAct ? FontWeights.SemiBold : FontWeights.Normal },
+                    }
+                }
+            };
+            tb.Click += (_, _) => { _consoleProfileId = pr.Id; RenderTopbarAndSidebar(); RenderConsoleView(); };
+            tabWrap.Children.Add(tb);
+        }
+        tabBar.Child = tabWrap;
+        Grid.SetRow(tabBar, 0);
+        ConsoleHostGrid.Children.Add(tabBar);
+
+        // 2. 控制栏（过滤 / 仅错误 / FOLLOW / 复制 / 清空 / 启停）
+        var ctrlBar = new Border { Background = Res("BgPanelBrush"), BorderBrush = Res("BorderBrushSubtle"), BorderThickness = new Thickness(0, 0, 0, 1), Padding = new Thickness(16, 9, 16, 9) };
+        var dock = new DockPanel();
+
+        var rightActs = new StackPanel { Orientation = Orientation.Horizontal };
+        if (p.Runtime.Running)
+        {
+            var openBtn = MakeBtn("打开酒馆", "CyanBtn", 0, 10, 4);
+            openBtn.Click += (_, _) => SafeRun(() => ProcessManager.OpenBrowser(p.Runtime.Url));
+            var rstBtn = MakeBtn("重启", "BaseBtn", 6, 10, 4);
+            rstBtn.Click += async (_, _) => await RestartProfileAsync(p);
+            var stpBtn = MakeBtn("停止", "DangerBtn", 6, 10, 4);
+            stpBtn.Click += async (_, _) => await StopProfileAsync(p);
+            rightActs.Children.Add(openBtn); rightActs.Children.Add(rstBtn); rightActs.Children.Add(stpBtn);
+        }
+        else
+        {
+            var goBtn = MakeBtn("启动实例", "PrimaryBtn", 0, 14, 5);
+            goBtn.Click += async (_, _) => await StartProfileAsync(p);
+            rightActs.Children.Add(goBtn);
+        }
+        DockPanel.SetDock(rightActs, Dock.Right);
+        dock.Children.Add(rightActs);
+
+        var leftActs = new WrapPanel { VerticalAlignment = VerticalAlignment.Center };
+        var filterBox = new TextBox { Text = _consoleFilter, Width = 175, Style = (Style)FindResource("DarkTextBox"), Padding = new Thickness(7, 4, 7, 4), FontSize = 12, ToolTip = "按关键字筛选日志" };
+        filterBox.TextChanged += (_, _) => { _consoleFilter = filterBox.Text; RefillConsoleBuffer(p); };
+        var errChk = new CheckBox { Content = "仅看 ERR", IsChecked = _consoleOnlyErr, Margin = new Thickness(12, 0, 12, 0) };
+        errChk.Click += (_, _) => { _consoleOnlyErr = errChk.IsChecked == true; RefillConsoleBuffer(p); };
+        var followChk = new CheckBox { Content = "FOLLOW 自动滚屏", IsChecked = _consoleFollow, Margin = new Thickness(0, 0, 12, 0) };
+        followChk.Click += (_, _) => _consoleFollow = followChk.IsChecked == true;
+        var copyBtn = MakeBtn("复制", "BaseBtn", 0, 10, 4);
+        copyBtn.Click += (_, _) =>
+        {
+            if (_consoleRtb is null) return;
+            var text = new TextRange(_consoleRtb.Document.ContentStart, _consoleRtb.Document.ContentEnd).Text;
+            Clipboard.SetText(text);
+            SetStatus($"已复制 {p.DisplayName} 终端日志");
+        };
+        var clearBtn = MakeBtn("清空", "BaseBtn", 6, 10, 4);
+        clearBtn.Click += (_, _) =>
+        {
+            _pm.GetConsole(p.Id).Clear();
+            ProcessManager.ClearLogs(p, _runtime.StDir);
+            RefillConsoleBuffer(p);
+            SetStatus($"已清空 {p.DisplayName} 终端缓冲与日志");
+        };
+        leftActs.Children.Add(filterBox); leftActs.Children.Add(errChk); leftActs.Children.Add(followChk);
+        leftActs.Children.Add(copyBtn); leftActs.Children.Add(clearBtn);
+        dock.Children.Add(leftActs);
+        ctrlBar.Child = dock;
+        Grid.SetRow(ctrlBar, 1);
+        ConsoleHostGrid.Children.Add(ctrlBar);
+
+        // 3. 只读托管终端输出区（护眼深色等宽，实时流追加）
+        var doc = new FlowDocument { PagePadding = new Thickness(16, 14, 16, 14), LineHeight = 20 };
+        var rtb = new RichTextBox
+        {
+            Document = doc,
+            IsReadOnly = true,
+            BorderThickness = new Thickness(0),
+            Background = Res("TermBgBrush"),
+            Foreground = Dialogs.BrushFromHex("#DCE2EC"),
+            FontFamily = new System.Windows.Media.FontFamily("Cascadia Mono, Consolas"),
+            FontSize = 12.5,
+            VerticalScrollBarVisibility = ScrollBarVisibility.Auto,
+            HorizontalScrollBarVisibility = ScrollBarVisibility.Auto,
+        };
+        var termFrame = new Border
+        {
+            Background = Res("TermBgBrush"),
+            BorderBrush = Res("TermBorderBrush"),
+            BorderThickness = new Thickness(0),
+            Child = rtb,
+        };
+        _consoleRtb = rtb;
+        Grid.SetRow(termFrame, 2);
+        ConsoleHostGrid.Children.Add(termFrame);
+
+        var session = _pm.GetConsole(p.Id);
+        _subscribedConsole = session;
+        session.LineReceived += OnConsoleLineReceived;
+
+        RefillConsoleBuffer(p);
+    }
+
+    private void RefillConsoleBuffer(ProfileInfo p)
+    {
+        if (_consoleRtb is null) return;
+        var doc = _consoleRtb.Document;
+        doc.Blocks.Clear();
+        var para = new Paragraph { Margin = new Thickness(0) };
+        doc.Blocks.Add(para);
+
+        var lines = _pm.GetConsole(p.Id).Snapshot();
+        if (lines.Count == 0)
+        {
+            // 若重启了启动器或为外部运行，回填磁盘历史日志
+            var (outLog, errLog) = ProcessManager.ReadLogs(p, _runtime.StDir, 150);
+            if (!string.IsNullOrWhiteSpace(outLog) || !string.IsNullOrWhiteSpace(errLog))
+            {
+                AppendFormattedLine(para, new ConsoleLogLine { Timestamp = DateTime.Now, Stream = "sys", Text = $"[ATTACHED HISTORICAL LOG] {p.DisplayName} // 以下为磁盘历史输出" });
+                foreach (var l in outLog.Split(["\r\n", "\n"], StringSplitOptions.RemoveEmptyEntries))
+                    AppendFormattedLine(para, new ConsoleLogLine { Timestamp = DateTime.Now, Stream = "out", Text = l });
+                foreach (var l in errLog.Split(["\r\n", "\n"], StringSplitOptions.RemoveEmptyEntries))
+                    AppendFormattedLine(para, new ConsoleLogLine { Timestamp = DateTime.Now, Stream = "err", Text = l });
+            }
+            else if (p.Runtime.Running && p.Runtime.Source == "external")
+            {
+                AppendFormattedLine(para, new ConsoleLogLine { Timestamp = DateTime.Now, Stream = "sys", Text = $"[EXTERNAL TERMINAL] {p.DisplayName} 由外部终端启动 (PID {p.Runtime.Pid})，实时输出位于原窗口。用本启动器重启即可在此完全托管。" });
+            }
+            else
+            {
+                AppendFormattedLine(para, new ConsoleLogLine { Timestamp = DateTime.Now, Stream = "sys", Text = $"[READONLY CONSOLE READY] {p.DisplayName} // 点击右上角「启动实例」即可在此实时托管输出（无黑框，无需输入）。" });
+            }
+        }
+        else
+        {
+            foreach (var line in lines)
+            {
+                if (PassesConsoleFilter(line)) AppendFormattedLine(para, line);
+            }
+        }
+
+        if (_consoleFollow) _consoleRtb.ScrollToEnd();
+    }
+
+    private void OnConsoleLineReceived(object? sender, ConsoleLogLine line)
+    {
+        Dispatcher.BeginInvoke(() =>
+        {
+            if (_consoleRtb is null || !PassesConsoleFilter(line)) return;
+            if (_consoleRtb.Document.Blocks.LastBlock is not Paragraph para)
+            {
+                para = new Paragraph { Margin = new Thickness(0) };
+                _consoleRtb.Document.Blocks.Add(para);
+            }
+            AppendFormattedLine(para, line);
+            if (_consoleFollow) _consoleRtb.ScrollToEnd();
+        });
+    }
+
+    private bool PassesConsoleFilter(ConsoleLogLine line)
+    {
+        if (_consoleOnlyErr && line.Stream != "err") return false;
+        if (!string.IsNullOrEmpty(_consoleFilter) && !line.Text.Contains(_consoleFilter, StringComparison.OrdinalIgnoreCase))
+            return false;
+        return true;
+    }
+
+    private static void AppendFormattedLine(Paragraph para, ConsoleLogLine line)
+    {
+        var tsColor = Dialogs.BrushFromHex("#6B7688");
+        var (tag, tagColor, textColor) = line.Stream switch
+        {
+            "err" => ("[ERR]", "#FB7185", "#FECDD3"),
+            "sys" => ("[SYS]", "#E1F033", "#E9F266"),
+            _ => ("[OUT]", "#7DD3FC", "#E5EAF2"),
+        };
+
+        para.Inlines.Add(new Run($"{line.Timestamp:HH:mm:ss} ") { Foreground = tsColor });
+        para.Inlines.Add(new Run($"{tag} ") { Foreground = Dialogs.BrushFromHex(tagColor), FontWeight = FontWeights.SemiBold });
+        para.Inlines.Add(new Run(line.Text + "\n") { Foreground = Dialogs.BrushFromHex(textColor) });
+    }
+
+    // ==================== 03 批量分发 ====================
 
     private void RenderBroadcastView()
     {
-        var head = new Border { Style = (Style)FindResource("CardBorder"), Margin = new Thickness(0, 0, 0, 14) };
+        var head = new Border { BorderBrush = Res("BorderBrushSubtle"), BorderThickness = new Thickness(0, 0, 0, 1), Padding = new Thickness(26, 20, 26, 16) };
         var headDp = new DockPanel();
-        var modes = new WrapPanel();
-        foreach (var (m, label) in new[] { ("sync", "从 Profile 同步"), ("upload", "选本机文件群发"), ("quickApi", "新增 API / 连接"), ("extBatch", "批量开/关拓展") })
+        var modes = new WrapPanel { VerticalAlignment = VerticalAlignment.Center };
+        foreach (var (m, label) in new[] { ("sync", "从 Profile 同步"), ("upload", "选文件群发"), ("quickApi", "新增 API / 连接"), ("extBatch", "批量开/关拓展") })
         {
-            var mb = MakeBtn(label, _bcMode == m ? "PrimaryBtn" : "BaseBtn", 6, 11, 6);
+            var mb = MakeBtn(label, _bcMode == m ? "PrimaryBtn" : "BaseBtn", 6, 12, 6);
             mb.Click += (_, _) => { _bcMode = m; RenderActiveView(); };
             modes.Children.Add(mb);
         }
@@ -691,16 +986,16 @@ public partial class MainWindow : Window
         {
             Children =
             {
-                new TextBlock { Text = "批量分发中心", FontSize = 18, FontWeight = FontWeights.Bold },
-                new TextBlock { Text = "往多个或全部 Profile 推送预设、API（自动备份+去重）、世界书、角色卡、User 或拓展开关。", Foreground = (Brush)FindResource("TextSubBrush"), FontSize = 12.5 },
+                new TextBlock { Text = "批量分发中心 // DISPATCH", FontSize = 20, FontWeight = FontWeights.Bold },
+                new TextBlock { Text = "向多个或全部 Profile 同步预设、API（自动备份+去重）、世界书、角色卡、User 或拓展开关。", Foreground = Res("TextSubBrush"), FontSize = 12.5, Margin = new Thickness(0, 4, 0, 0) },
             }
         });
         head.Child = headDp;
         MainContentPanel.Children.Add(head);
 
-        var grid = new Grid();
+        var grid = new Grid { Margin = new Thickness(26, 20, 26, 28) };
         grid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1.6, GridUnitType.Star) });
-        grid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(14) });
+        grid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(18) });
         grid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
 
         var leftCard = new Border { Style = (Style)FindResource("CardBorder") };
@@ -719,13 +1014,12 @@ public partial class MainWindow : Window
             combo.SelectionChanged += (_, _) => { if (combo.SelectedItem is ComboBoxItem ci && ci.Tag is string id) { _bcSourceId = id; _bcTargets.Remove(id); _bcPresets.Clear(); _bcWorlds.Clear(); _bcChars.Clear(); _bcPersonas.Clear(); RenderActiveView(); } };
             leftSp.Children.Add(combo);
 
-            var apiChk = new CheckBox { Content = $"同步 API 与 secrets.json（源含 {srcAssets.Api.TotalKeys} 条密钥）", IsChecked = _bcSyncApi, Margin = new Thickness(0, 0, 0, 8) };
-            apiChk.Checked += (_, _) => { _bcSyncApi = true; RenderActiveView(); };
-            apiChk.Unchecked += (_, _) => { _bcSyncApi = false; RenderActiveView(); };
+            var apiChk = new CheckBox { Content = $"同步 API 与 secrets.json（源含 {srcAssets.Api.TotalKeys} 条密钥）", IsChecked = _bcSyncApi, Margin = new Thickness(0, 2, 0, 8) };
+            apiChk.Click += (_, _) => { _bcSyncApi = apiChk.IsChecked == true; RenderActiveView(); };
             leftSp.Children.Add(apiChk);
             if (_bcSyncApi)
             {
-                var mp = new StackPanel { Orientation = Orientation.Horizontal, Margin = new Thickness(18, 0, 0, 10) };
+                var mp = new StackPanel { Orientation = Orientation.Horizontal, Margin = new Thickness(22, 0, 0, 10) };
                 var r1 = new RadioButton { Content = "安全合并", IsChecked = _bcApiMode == "merge", Margin = new Thickness(0, 0, 14, 0) };
                 var r2 = new RadioButton { Content = "覆盖（自动备份）", IsChecked = _bcApiMode == "overwrite" };
                 r1.Checked += (_, _) => _bcApiMode = "merge"; r2.Checked += (_, _) => _bcApiMode = "overwrite";
@@ -739,7 +1033,7 @@ public partial class MainWindow : Window
         else if (_bcMode == "upload")
         {
             leftSp.Children.Add(MakeFieldLabel("资产类型"));
-            var cat = new ComboBox { Style = (Style)FindResource("DarkComboBox"), Margin = new Thickness(0, 0, 0, 10) };
+            var cat = new ComboBox { Style = (Style)FindResource("DarkComboBox"), Margin = new Thickness(0, 0, 0, 12) };
             foreach (var (v, l) in new[] { ("preset", "预设 (OpenAI Settings)"), ("world", "世界书 (worlds)"), ("character", "角色卡 (characters)"), ("quickReply", "快速回复 (QuickReplies)"), ("theme", "主题 (themes)") })
                 cat.Items.Add(new ComboBoxItem { Content = l, Tag = v, IsSelected = _bcUploadCategory == v });
             cat.SelectionChanged += (_, _) => { if (cat.SelectedItem is ComboBoxItem ci && ci.Tag is string v) _bcUploadCategory = v; };
@@ -756,13 +1050,12 @@ public partial class MainWindow : Window
                 using var dlg = new OpenFileDialog();
                 if (dlg.ShowDialog() == System.Windows.Forms.DialogResult.OK) { _bcUploadPath = dlg.FileName; pathBox.Text = dlg.FileName; }
             };
-            row.Children.Add(pickBtn);
-            row.Children.Add(pathBox);
+            row.Children.Add(pickBtn); row.Children.Add(pathBox);
             leftSp.Children.Add(row);
         }
         else if (_bcMode == "quickApi")
         {
-            leftSp.Children.Add(new TextBlock { Text = "Key 仅在内存写入目标 secrets.json（自动备份 + 去重），不保存、不回显。", FontSize = 12, Foreground = (Brush)FindResource("TextSubBrush"), Margin = new Thickness(0, 0, 0, 10) });
+            leftSp.Children.Add(new TextBlock { Text = "Key 仅在内存写入目标 secrets.json（自动备份+去重），不保存、不回显。", FontSize = 12, Foreground = Res("TextSubBrush"), Margin = new Thickness(0, 0, 0, 10) });
             leftSp.Children.Add(MakeFieldLabel("Provider"));
             var prov = new ComboBox { Style = (Style)FindResource("DarkComboBox"), Margin = new Thickness(0, 0, 0, 8) };
             foreach (var pv in new[] { "api_key_custom", "api_key_openai", "api_key_claude", "api_key_makersuite", "api_key_deepseek", "api_key_openrouter", "api_key_siliconflow" })
@@ -775,9 +1068,8 @@ public partial class MainWindow : Window
             lblBox.TextChanged += (_, _) => _qaLabel = lblBox.Text;
             leftSp.Children.Add(lblBox);
 
-            leftSp.Children.Add(MakeFieldLabel("API Key（密码框输入，留空可仅改 URL/模型）"));
-            var keyBox = new PasswordBox { Style = (Style)FindResource("DarkPasswordBox"), Margin = new Thickness(0, 0, 0, 8), Name = "QaKeyBox" };
-            keyBox.Tag = "QA_KEY";
+            leftSp.Children.Add(MakeFieldLabel("API Key（留空可仅改 URL/模型）"));
+            var keyBox = new PasswordBox { Style = (Style)FindResource("DarkPasswordBox"), Margin = new Thickness(0, 0, 0, 8) };
             leftSp.Children.Add(keyBox);
 
             leftSp.Children.Add(MakeFieldLabel("统一更新 Custom URL（留空不改）"));
@@ -790,21 +1082,24 @@ public partial class MainWindow : Window
             modBox.TextChanged += (_, _) => _qaModel = modBox.Text;
             leftSp.Children.Add(modBox);
 
-            leftSp.Children.Add(MakeFieldLabel("同时新增/更新 Connection Manager 配置名（留空跳过）"));
-            var cmBox = new TextBox { Text = _qaCmName, Style = (Style)FindResource("DarkTextBox"), Margin = new Thickness(0, 0, 0, 8) };
+            leftSp.Children.Add(MakeFieldLabel("新增/更新 Connection Manager 配置名（留空跳过）"));
+            var cmBox = new TextBox { Text = _qaCmName, Style = (Style)FindResource("DarkTextBox"), Margin = new Thickness(0, 0, 0, 10) };
             cmBox.TextChanged += (_, _) => _qaCmName = cmBox.Text;
             leftSp.Children.Add(cmBox);
 
             var actChk = new CheckBox { Content = "将新增 Key 设为当前激活", IsChecked = _qaActive };
-            actChk.Checked += (_, _) => _qaActive = true; actChk.Unchecked += (_, _) => _qaActive = false;
+            actChk.Click += (_, _) => _qaActive = actChk.IsChecked == true;
             leftSp.Children.Add(actChk);
             leftSp.Tag = keyBox;
         }
         else if (_bcMode == "extBatch" && srcAssets is not null)
         {
-            foreach (var ext in srcAssets.Extensions)
+            var table = new Border { BorderBrush = Res("BorderBrushSubtle"), BorderThickness = new Thickness(1) };
+            var ts = new StackPanel();
+            for (var i = 0; i < srcAssets.Extensions.Count; i++)
             {
-                var r = MakeListRow();
+                var ext = srcAssets.Extensions[i];
+                var r = MakeLedgerRow(i < srcAssets.Extensions.Count - 1);
                 var dp = new DockPanel();
                 var sel = new ComboBox { Style = (Style)FindResource("DarkComboBox"), Width = 120 };
                 var cur = _extBatch.GetValueOrDefault(ext.Id, "keep");
@@ -813,19 +1108,20 @@ public partial class MainWindow : Window
                 sel.SelectionChanged += (_, _) => { if (sel.SelectedItem is ComboBoxItem ci && ci.Tag is string v) _extBatch[ext.Id] = v; };
                 DockPanel.SetDock(sel, Dock.Right);
                 dp.Children.Add(sel);
-                dp.Children.Add(new TextBlock { Text = $"{ext.DisplayName}  [{(ext.Scope == "global" ? "全局" : "独立")}]", VerticalAlignment = VerticalAlignment.Center });
+                dp.Children.Add(new TextBlock { Text = $"{i + 1:D2}   {ext.DisplayName}  [{(ext.Scope == "global" ? "全局" : "独立")}]", VerticalAlignment = VerticalAlignment.Center, Foreground = Res("TextPrimaryBrush") });
                 r.Child = dp;
-                leftSp.Children.Add(r);
+                ts.Children.Add(r);
             }
+            table.Child = ts;
+            leftSp.Children.Add(table);
         }
         leftCard.Child = leftSp;
         Grid.SetColumn(leftCard, 0);
         grid.Children.Add(leftCard);
 
-        // 右侧目标栏
         var rightCard = new Border { Style = (Style)FindResource("CardBorder") };
         var rightSp = new StackPanel();
-        var rtHead = new DockPanel { Margin = new Thickness(0, 0, 0, 8) };
+        var rtHead = new DockPanel { Margin = new Thickness(0, 0, 0, 10) };
         var btns = new StackPanel { Orientation = Orientation.Horizontal };
         var allBtn = MakeBtn("全选", "BaseBtn", 0, 8, 3);
         allBtn.Click += (_, _) => { foreach (var p in _profiles) if (_bcMode != "sync" || p.Id != _bcSourceId) _bcTargets.Add(p.Id); RenderActiveView(); };
@@ -834,18 +1130,17 @@ public partial class MainWindow : Window
         btns.Children.Add(allBtn); btns.Children.Add(noneBtn);
         DockPanel.SetDock(btns, Dock.Right);
         rtHead.Children.Add(btns);
-        rtHead.Children.Add(new TextBlock { Text = $"目标 Profile ({_bcTargets.Count})", FontWeight = FontWeights.Bold, VerticalAlignment = VerticalAlignment.Center });
+        rtHead.Children.Add(new TextBlock { Text = $"目标 Profile [{_bcTargets.Count}]", FontFamily = new System.Windows.Media.FontFamily("Cascadia Mono, Consolas"), FontWeight = FontWeights.SemiBold, VerticalAlignment = VerticalAlignment.Center });
         rightSp.Children.Add(rtHead);
 
         foreach (var p in _profiles.Where(x => _bcMode != "sync" || x.Id != _bcSourceId))
         {
-            var chk = new CheckBox { Content = $"{p.DisplayName}  (:{p.Port})", IsChecked = _bcTargets.Contains(p.Id), Margin = new Thickness(0, 0, 0, 6) };
-            chk.Checked += (_, _) => _bcTargets.Add(p.Id);
-            chk.Unchecked += (_, _) => _bcTargets.Remove(p.Id);
+            var chk = new CheckBox { Content = $"{p.DisplayName}  :{p.Port}", IsChecked = _bcTargets.Contains(p.Id), Margin = new Thickness(0, 0, 0, 8) };
+            chk.Click += (_, _) => { if (chk.IsChecked == true) _bcTargets.Add(p.Id); else _bcTargets.Remove(p.Id); };
             rightSp.Children.Add(chk);
         }
 
-        var execBtn = MakeBtn("⇄ 立即执行推送", "PrimaryBtn", 0, 14, 9);
+        var execBtn = MakeBtn("执行推送", "PrimaryBtn", 0, 20, 9);
         execBtn.Margin = new Thickness(0, 14, 0, 0);
         execBtn.Click += (_, _) => ExecuteBroadcast(leftSp.Tag as PasswordBox);
         rightSp.Children.Add(execBtn);
@@ -858,11 +1153,11 @@ public partial class MainWindow : Window
                 IsReadOnly = true,
                 TextWrapping = TextWrapping.Wrap,
                 Margin = new Thickness(0, 12, 0, 0),
-                Background = Dialogs.BrushFromHex("#0A0E14"),
-                Foreground = Dialogs.BrushFromHex("#CBD5E1"),
-                FontFamily = new System.Windows.Media.FontFamily("Consolas"),
+                Background = Res("TermBgBrush"),
+                Foreground = Dialogs.BrushFromHex("#E5EAF2"),
+                FontFamily = new System.Windows.Media.FontFamily("Cascadia Mono, Consolas"),
                 FontSize = 11.5,
-                Padding = new Thickness(8),
+                Padding = new Thickness(9),
                 MaxHeight = 200,
                 VerticalScrollBarVisibility = ScrollBarVisibility.Auto,
             });
@@ -881,164 +1176,141 @@ public partial class MainWindow : Window
         {
             List<OperationItemResult> res;
             if (_bcMode == "sync")
-            {
-                res = _svc.Broadcast(new BroadcastRequest
-                {
-                    SourceId = _bcSourceId,
-                    TargetIds = _bcTargets.ToList(),
-                    SyncApi = _bcSyncApi,
-                    ApiMode = _bcApiMode,
-                    Presets = _bcPresets.ToList(),
-                    Worlds = _bcWorlds.ToList(),
-                    Characters = _bcChars.ToList(),
-                    Personas = _bcPersonas.ToList(),
-                });
-            }
+                res = _svc.Broadcast(new BroadcastRequest { SourceId = _bcSourceId, TargetIds = _bcTargets.ToList(), SyncApi = _bcSyncApi, ApiMode = _bcApiMode, Presets = _bcPresets.ToList(), Worlds = _bcWorlds.ToList(), Characters = _bcChars.ToList(), Personas = _bcPersonas.ToList() });
             else if (_bcMode == "upload")
-            {
                 res = _svc.CopyExternalAssetToProfiles(_bcUploadCategory, _bcUploadPath, _bcTargets);
-            }
             else if (_bcMode == "quickApi")
             {
                 var key = keyBox?.Password ?? string.Empty;
-                res = _svc.PushQuickApi(new QuickApiPushRequest
-                {
-                    TargetIds = _bcTargets.ToList(),
-                    Provider = _qaProvider,
-                    Label = _qaLabel,
-                    ApiKey = key,
-                    SetActive = _qaActive,
-                    CustomUrl = _qaUrl,
-                    CustomModel = _qaModel,
-                    ConnectionName = _qaCmName,
-                });
+                res = _svc.PushQuickApi(new QuickApiPushRequest { TargetIds = _bcTargets.ToList(), Provider = _qaProvider, Label = _qaLabel, ApiKey = key, SetActive = _qaActive, CustomUrl = _qaUrl, CustomModel = _qaModel, ConnectionName = _qaCmName });
                 if (keyBox is not null) keyBox.Password = string.Empty;
             }
             else
-            {
-                var en = _extBatch.Where(kv => kv.Value == "enable").Select(kv => kv.Key).ToList();
-                var dis = _extBatch.Where(kv => kv.Value == "disable").Select(kv => kv.Key).ToList();
-                res = _svc.Broadcast(new BroadcastRequest { SourceId = _bcSourceId, TargetIds = _bcTargets.ToList(), EnableExtensions = en, DisableExtensions = dis });
-            }
+                res = _svc.Broadcast(new BroadcastRequest { SourceId = _bcSourceId, TargetIds = _bcTargets.ToList(), EnableExtensions = _extBatch.Where(kv => kv.Value == "enable").Select(kv => kv.Key).ToList(), DisableExtensions = _extBatch.Where(kv => kv.Value == "disable").Select(kv => kv.Key).ToList() });
             _bcReport = string.Join(Environment.NewLine, res.Select(r => r.Ok ? $"✔ {r.DisplayName}: {r.Message}" : $"✖ {r.TargetId}: {r.Message}"));
             SetStatus($"推送完成：{res.Count(r => r.Ok)}/{res.Count} 成功");
             RefreshAll();
         });
     }
 
-    // ==================== 视图 3：差异体检 ====================
+    // ==================== 04 差异体检 ====================
 
     private void RenderDiffView()
     {
-        var healthCard = new Border { Style = (Style)FindResource("CardBorder"), Margin = new Thickness(0, 0, 0, 14) };
-        var hs = new StackPanel();
-        hs.Children.Add(new TextBlock { Text = "差异体检总览", FontSize = 18, FontWeight = FontWeights.Bold });
-        hs.Children.Add(new TextBlock { Text = "密钥使用 SHA-256 哈希比对（零明文），一眼看清哪份 secrets 最新、哪些档缺失预设或密钥。", Foreground = (Brush)FindResource("TextSubBrush"), FontSize = 12.5, Margin = new Thickness(0, 2, 0, 12) });
-        var rows = _svc.GetHealthRows(_profiles);
-        foreach (var r in rows)
+        var head = new Border { BorderBrush = Res("BorderBrushSubtle"), BorderThickness = new Thickness(0, 0, 0, 1), Padding = new Thickness(26, 20, 26, 16) };
+        head.Child = new StackPanel
         {
-            var row = MakeListRow();
+            Children =
+            {
+                new TextBlock { Text = "差异体检总览 // HEALTH & DIFF", FontSize = 20, FontWeight = FontWeights.Bold },
+                new TextBlock { Text = "密钥使用 SHA-256 哈希比对（零明文），一眼看清哪份 secrets 最新、哪些档缺失预设或密钥。", Foreground = Res("TextSubBrush"), FontSize = 12.5, Margin = new Thickness(0, 4, 0, 0) },
+            }
+        };
+        MainContentPanel.Children.Add(head);
+
+        var wrap = new StackPanel { Margin = new Thickness(26, 18, 26, 28) };
+        var rows = _svc.GetHealthRows(_profiles);
+        var table = new Border { BorderBrush = Res("BorderBrushSubtle"), BorderThickness = new Thickness(1), Margin = new Thickness(0, 0, 0, 18) };
+        var ts = new StackPanel();
+        for (var i = 0; i < rows.Count; i++)
+        {
+            var r = rows[i];
+            var row = MakeLedgerRow(i < rows.Count - 1);
             var mtime = r.SecretsMtimeUtc.HasValue ? r.SecretsMtimeUtc.Value.ToLocalTime().ToString("yyyy-MM-dd HH:mm") : "—";
             row.Child = new DockPanel
             {
                 Children =
                 {
-                    new TextBlock { Text = $"预设 {r.PresetsCount} · 世界 {r.WorldsCount} · 卡 {r.CharactersCount} · User {r.PersonasCount} · 拓展 {r.EnabledExtensions}", FontFamily = new System.Windows.Media.FontFamily("Consolas"), FontSize = 11.5, Foreground = (Brush)FindResource("TextSubBrush"), VerticalAlignment = VerticalAlignment.Center }.Apply(el => DockPanel.SetDock(el, Dock.Right)),
-                    new TextBlock { Text = $"{r.DisplayName} (:{r.Port})   唯一Key: {r.UniqueApiKeys}   secrets: {mtime}{(r.IsNewestSecrets ? " [最新]" : "")}   备份: {r.BackupsCount}", FontSize = 12.5, FontWeight = r.IsNewestSecrets ? FontWeights.SemiBold : FontWeights.Normal, Foreground = r.HasPortConflict ? Dialogs.BrushFromHex("#FDE68A") : (Brush)FindResource("TextPrimaryBrush"), VerticalAlignment = VerticalAlignment.Center },
+                    new TextBlock { Text = $"预设 {r.PresetsCount} · 世界 {r.WorldsCount} · 卡 {r.CharactersCount} · User {r.PersonasCount} · 拓展 {r.EnabledExtensions}", FontFamily = new System.Windows.Media.FontFamily("Cascadia Mono, Consolas"), FontSize = 11.5, Foreground = Res("TextSubBrush"), VerticalAlignment = VerticalAlignment.Center }.Apply(el => DockPanel.SetDock(el, Dock.Right)),
+                    new TextBlock { Text = $"{i + 1:D2}   {r.DisplayName} (:{r.Port})   KEY:{r.UniqueApiKeys}   SECRETS:{mtime}{(r.IsNewestSecrets ? " [最新]" : "")}   BK:{r.BackupsCount}", FontFamily = new System.Windows.Media.FontFamily("Cascadia Mono, Consolas"), FontSize = 12, FontWeight = r.IsNewestSecrets ? FontWeights.SemiBold : FontWeights.Normal, Foreground = r.HasPortConflict ? Res("WarnBrush") : Res("TextPrimaryBrush"), VerticalAlignment = VerticalAlignment.Center },
                 }
             };
-            hs.Children.Add(row);
+            ts.Children.Add(row);
         }
-        healthCard.Child = hs;
-        MainContentPanel.Children.Add(healthCard);
+        table.Child = ts;
+        wrap.Children.Add(table);
 
-        if (_profiles.Count < 2) return;
-        if (string.IsNullOrEmpty(_diffTargetId) || _diffTargetId == _diffBaseId || !_profiles.Any(p => p.Id == _diffTargetId))
-            _diffTargetId = _profiles.First(p => p.Id != _diffBaseId).Id;
-
-        var cmpCard = new Border { Style = (Style)FindResource("CardBorder") };
-        var cs = new StackPanel();
-        var bar = new StackPanel { Orientation = Orientation.Horizontal, Margin = new Thickness(0, 0, 0, 12) };
-        var bSel = new ComboBox { Style = (Style)FindResource("DarkComboBox"), Width = 200 };
-        var tSel = new ComboBox { Style = (Style)FindResource("DarkComboBox"), Width = 200 };
-        foreach (var pr in _profiles)
+        if (_profiles.Count >= 2)
         {
-            bSel.Items.Add(new ComboBoxItem { Content = pr.DisplayName, Tag = pr.Id, IsSelected = pr.Id == _diffBaseId });
-            if (pr.Id != _diffBaseId) tSel.Items.Add(new ComboBoxItem { Content = pr.DisplayName, Tag = pr.Id, IsSelected = pr.Id == _diffTargetId });
-        }
-        bSel.SelectionChanged += (_, _) => { if (bSel.SelectedItem is ComboBoxItem ci && ci.Tag is string id) { _diffBaseId = id; _lastDiff = null; RenderActiveView(); } };
-        tSel.SelectionChanged += (_, _) => { if (tSel.SelectedItem is ComboBoxItem ci && ci.Tag is string id) { _diffTargetId = id; _lastDiff = null; } };
-        var runBtn = MakeBtn("开始对比", "PrimaryBtn", 10, 14, 6);
-        runBtn.Click += (_, _) => SafeRun(() => { _lastDiff = _svc.CompareProfiles(_diffBaseId, _diffTargetId); RenderActiveView(); });
-        bar.Children.Add(new TextBlock { Text = "基准：", VerticalAlignment = VerticalAlignment.Center, Foreground = (Brush)FindResource("TextSubBrush") });
-        bar.Children.Add(bSel);
-        bar.Children.Add(new TextBlock { Text = "  vs  目标：", VerticalAlignment = VerticalAlignment.Center, Foreground = (Brush)FindResource("TextSubBrush") });
-        bar.Children.Add(tSel);
-        bar.Children.Add(runBtn);
-        cs.Children.Add(bar);
+            if (string.IsNullOrEmpty(_diffTargetId) || _diffTargetId == _diffBaseId || !_profiles.Any(p => p.Id == _diffTargetId))
+                _diffTargetId = _profiles.First(p => p.Id != _diffBaseId).Id;
 
-        if (_lastDiff is not null)
-        {
-            var d = _lastDiff;
-            cs.Children.Add(MakeDiffLine($"API 密钥缺失：{d.MissingApiKeys} 条 ｜ 连接配置缺失：{d.MissingConnectionProfiles.Count} 个", d.MissingApiKeys > 0 || d.MissingConnectionProfiles.Count > 0, "合并补齐 API", () =>
+            var cmpCard = new Border { Style = (Style)FindResource("CardBorder") };
+            var cs = new StackPanel();
+            var bar = new StackPanel { Orientation = Orientation.Horizontal, Margin = new Thickness(0, 0, 0, 14) };
+            var bSel = new ComboBox { Style = (Style)FindResource("DarkComboBox"), Width = 200 };
+            var tSel = new ComboBox { Style = (Style)FindResource("DarkComboBox"), Width = 200 };
+            foreach (var pr in _profiles)
             {
-                _svc.Broadcast(new BroadcastRequest { SourceId = d.BaseId, TargetIds = [d.TargetId], SyncApi = true, ApiMode = "merge" });
-                _lastDiff = _svc.CompareProfiles(d.BaseId, d.TargetId);
-                RefreshAll();
-            }));
-            cs.Children.Add(MakeDiffLine($"预设：{d.Presets.BaseCount} vs {d.Presets.TargetCount}（目标缺 {d.Presets.OnlyInBase.Count} 个）", d.Presets.OnlyInBase.Count > 0, "补齐预设", () =>
+                bSel.Items.Add(new ComboBoxItem { Content = pr.DisplayName, Tag = pr.Id, IsSelected = pr.Id == _diffBaseId });
+                if (pr.Id != _diffBaseId) tSel.Items.Add(new ComboBoxItem { Content = pr.DisplayName, Tag = pr.Id, IsSelected = pr.Id == _diffTargetId });
+            }
+            bSel.SelectionChanged += (_, _) => { if (bSel.SelectedItem is ComboBoxItem ci && ci.Tag is string id) { _diffBaseId = id; _lastDiff = null; RenderActiveView(); } };
+            tSel.SelectionChanged += (_, _) => { if (tSel.SelectedItem is ComboBoxItem ci && ci.Tag is string id) { _diffTargetId = id; _lastDiff = null; } };
+            var runBtn = MakeBtn("开始对比", "PrimaryBtn", 12, 18, 7);
+            runBtn.Click += (_, _) => SafeRun(() => { _lastDiff = _svc.CompareProfiles(_diffBaseId, _diffTargetId); RenderActiveView(); });
+            bar.Children.Add(new TextBlock { Text = "基准：", VerticalAlignment = VerticalAlignment.Center, Foreground = Res("TextSubBrush") });
+            bar.Children.Add(bSel);
+            bar.Children.Add(new TextBlock { Text = "   vs   目标：", VerticalAlignment = VerticalAlignment.Center, Foreground = Res("TextSubBrush") });
+            bar.Children.Add(tSel);
+            bar.Children.Add(runBtn);
+            cs.Children.Add(bar);
+
+            if (_lastDiff is not null)
             {
-                _svc.Broadcast(new BroadcastRequest { SourceId = d.BaseId, TargetIds = [d.TargetId], Presets = d.Presets.OnlyInBase });
-                _lastDiff = _svc.CompareProfiles(d.BaseId, d.TargetId);
-                RefreshAll();
-            }));
-            cs.Children.Add(MakeDiffLine($"世界书：{d.Worlds.BaseCount} vs {d.Worlds.TargetCount}（目标缺 {d.Worlds.OnlyInBase.Count} 本）", d.Worlds.OnlyInBase.Count > 0, "补齐世界书", () =>
-            {
-                _svc.Broadcast(new BroadcastRequest { SourceId = d.BaseId, TargetIds = [d.TargetId], Worlds = d.Worlds.OnlyInBase });
-                _lastDiff = _svc.CompareProfiles(d.BaseId, d.TargetId);
-                RefreshAll();
-            }));
-            cs.Children.Add(MakeDiffLine($"角色卡：{d.Characters.BaseCount} vs {d.Characters.TargetCount}（目标缺 {d.Characters.OnlyInBase.Count} 张）", d.Characters.OnlyInBase.Count > 0, "补齐角色卡", () =>
-            {
-                _svc.Broadcast(new BroadcastRequest { SourceId = d.BaseId, TargetIds = [d.TargetId], Characters = d.Characters.OnlyInBase });
-                _lastDiff = _svc.CompareProfiles(d.BaseId, d.TargetId);
-                RefreshAll();
-            }));
-            cs.Children.Add(MakeDiffLine($"User：{d.Personas.BaseCount} vs {d.Personas.TargetCount}（目标缺 {d.Personas.OnlyInBase.Count} 个）", d.Personas.OnlyInBase.Count > 0, "补齐 User", () =>
-            {
-                _svc.Broadcast(new BroadcastRequest { SourceId = d.BaseId, TargetIds = [d.TargetId], Personas = d.Personas.OnlyInBase });
-                _lastDiff = _svc.CompareProfiles(d.BaseId, d.TargetId);
-                RefreshAll();
-            }));
-            cs.Children.Add(new TextBlock { Text = $"拓展开关差异：{d.Extensions.Count} 项", Foreground = (Brush)FindResource("TextSubBrush"), Margin = new Thickness(0, 6, 0, 0) });
+                var d = _lastDiff;
+                var dt = new Border { BorderBrush = Res("BorderBrushSubtle"), BorderThickness = new Thickness(1) };
+                var ds = new StackPanel();
+                ds.Children.Add(MakeDiffLine($"API 密钥缺失：{d.MissingApiKeys} 条 // 连接配置缺失：{d.MissingConnectionProfiles.Count} 个", d.MissingApiKeys > 0 || d.MissingConnectionProfiles.Count > 0, "合并补齐 API", () => { _svc.Broadcast(new BroadcastRequest { SourceId = d.BaseId, TargetIds = [d.TargetId], SyncApi = true, ApiMode = "merge" }); _lastDiff = _svc.CompareProfiles(d.BaseId, d.TargetId); RefreshAll(); }, true));
+                ds.Children.Add(MakeDiffLine($"预设：{d.Presets.BaseCount} vs {d.Presets.TargetCount}（缺 {d.Presets.OnlyInBase.Count}）", d.Presets.OnlyInBase.Count > 0, "补齐预设", () => { _svc.Broadcast(new BroadcastRequest { SourceId = d.BaseId, TargetIds = [d.TargetId], Presets = d.Presets.OnlyInBase }); _lastDiff = _svc.CompareProfiles(d.BaseId, d.TargetId); RefreshAll(); }, true));
+                ds.Children.Add(MakeDiffLine($"世界书：{d.Worlds.BaseCount} vs {d.Worlds.TargetCount}（缺 {d.Worlds.OnlyInBase.Count}）", d.Worlds.OnlyInBase.Count > 0, "补齐世界书", () => { _svc.Broadcast(new BroadcastRequest { SourceId = d.BaseId, TargetIds = [d.TargetId], Worlds = d.Worlds.OnlyInBase }); _lastDiff = _svc.CompareProfiles(d.BaseId, d.TargetId); RefreshAll(); }, true));
+                ds.Children.Add(MakeDiffLine($"角色卡：{d.Characters.BaseCount} vs {d.Characters.TargetCount}（缺 {d.Characters.OnlyInBase.Count}）", d.Characters.OnlyInBase.Count > 0, "补齐角色卡", () => { _svc.Broadcast(new BroadcastRequest { SourceId = d.BaseId, TargetIds = [d.TargetId], Characters = d.Characters.OnlyInBase }); _lastDiff = _svc.CompareProfiles(d.BaseId, d.TargetId); RefreshAll(); }, true));
+                ds.Children.Add(MakeDiffLine($"User：{d.Personas.BaseCount} vs {d.Personas.TargetCount}（缺 {d.Personas.OnlyInBase.Count}）", d.Personas.OnlyInBase.Count > 0, "补齐 User", () => { _svc.Broadcast(new BroadcastRequest { SourceId = d.BaseId, TargetIds = [d.TargetId], Personas = d.Personas.OnlyInBase }); _lastDiff = _svc.CompareProfiles(d.BaseId, d.TargetId); RefreshAll(); }, true));
+                ds.Children.Add(MakeDiffLine($"拓展开关差异：{d.Extensions.Count} 项", false, "", () => { }, false));
+                dt.Child = ds;
+                cs.Children.Add(dt);
+            }
+            cmpCard.Child = cs;
+            wrap.Children.Add(cmpCard);
         }
-        cmpCard.Child = cs;
-        MainContentPanel.Children.Add(cmpCard);
+        MainContentPanel.Children.Add(wrap);
     }
 
-    // ==================== 视图 4：归档箱 ====================
+    // ==================== 05 归档箱 ====================
 
     private void RenderArchivesView()
     {
-        var card = new Border { Style = (Style)FindResource("CardBorder") };
-        var sp = new StackPanel();
-        sp.Children.Add(new TextBlock { Text = "归档箱 (_archived/)", FontSize = 18, FontWeight = FontWeights.Bold });
-        sp.Children.Add(new TextBlock { Text = "安全归档的 Profile 可在此一键恢复或彻底删除。", Foreground = (Brush)FindResource("TextSubBrush"), Margin = new Thickness(0, 2, 0, 12) });
-        var items = _svc.ListArchives();
-        if (items.Count == 0) sp.Children.Add(EmptyText("归档箱空空如也～很干净喵！"));
-        foreach (var a in items)
+        var head = new Border { BorderBrush = Res("BorderBrushSubtle"), BorderThickness = new Thickness(0, 0, 0, 1), Padding = new Thickness(26, 20, 26, 16) };
+        head.Child = new StackPanel
         {
-            var r = MakeListRow();
+            Children =
+            {
+                new TextBlock { Text = "归档箱 // _ARCHIVED", FontSize = 20, FontWeight = FontWeights.Bold },
+                new TextBlock { Text = "安全归档的 Profile 可随时恢复或彻底删除。", Foreground = Res("TextSubBrush"), FontSize = 12.5, Margin = new Thickness(0, 4, 0, 0) },
+            }
+        };
+        MainContentPanel.Children.Add(head);
+
+        var wrap = new StackPanel { Margin = new Thickness(26, 18, 26, 28) };
+        var items = _svc.ListArchives();
+        if (items.Count == 0) { wrap.Children.Add(EmptyText("归档箱空空如也～很干净喵！")); MainContentPanel.Children.Add(wrap); return; }
+
+        var table = new Border { BorderBrush = Res("BorderBrushSubtle"), BorderThickness = new Thickness(1) };
+        var ts = new StackPanel();
+        for (var i = 0; i < items.Count; i++)
+        {
+            var a = items[i];
+            var r = MakeLedgerRow(i < items.Count - 1);
             var dp = new DockPanel();
             var btns = new StackPanel { Orientation = Orientation.Horizontal };
-            var resBtn = MakeBtn("↺ 恢复", "PrimaryBtn", 0, 10, 4);
+            var resBtn = MakeBtn("恢复", "CyanBtn", 0, 12, 4);
             resBtn.Click += (_, _) =>
             {
                 var (ok, tid, pt) = Dialogs.ShowRestoreArchiveDialog(this, a, _suggestedPort);
                 if (!ok) return;
-                SafeRun(() => { var p = _svc.RestoreArchive(a.ArchiveName, tid, pt); SetStatus($"已恢复「{p.DisplayName}」(:{p.Port})"); RefreshAll(); });
+                SafeRun(() => { var p = _svc.RestoreArchive(a.ArchiveName, tid, pt); SetStatus($"已恢复 {p.DisplayName} (:{p.Port})"); RefreshAll(); });
             };
-            var delBtn = MakeBtn("彻底删除", "DangerBtn", 6, 10, 4);
+            var delBtn = MakeBtn("彻底删除", "DangerBtn", 6, 12, 4);
             delBtn.Click += (_, _) =>
             {
                 if (MessageBox.Show(this, $"确认永久删除归档 {a.ArchiveName}？不可恢复！", "确认", MessageBoxButton.YesNo, MessageBoxImage.Warning) != MessageBoxResult.Yes) return;
@@ -1051,42 +1323,65 @@ public partial class MainWindow : Window
             {
                 Children =
                 {
-                    new TextBlock { Text = $"{a.OriginalId}  ({a.ArchiveName})", FontWeight = FontWeights.SemiBold },
-                    new TextBlock { Text = $"{a.ArchivedAtUtc.ToLocalTime():yyyy-MM-dd HH:mm} · 原端口: {a.Port?.ToString() ?? "—"} · {a.SizeBytes / 1024.0:F1} KB", FontSize = 11.5, FontFamily = new System.Windows.Media.FontFamily("Consolas"), Foreground = (Brush)FindResource("TextSubBrush") },
+                    new TextBlock { Text = $"{i + 1:D2}   {a.OriginalId}  //  {a.ArchiveName}", FontWeight = FontWeights.SemiBold, Foreground = Res("TextPrimaryBrush") },
+                    new TextBlock { Text = $"{a.ArchivedAtUtc.ToLocalTime():yyyy-MM-dd HH:mm} · 原端口 :{a.Port?.ToString() ?? "—"} · {a.SizeBytes / 1024.0:F1} KB", FontFamily = new System.Windows.Media.FontFamily("Cascadia Mono, Consolas"), FontSize = 11.5, Foreground = Res("TextSubBrush") },
                 }
             });
             r.Child = dp;
-            sp.Children.Add(r);
+            ts.Children.Add(r);
         }
-        card.Child = sp;
-        MainContentPanel.Children.Add(card);
+        table.Child = ts;
+        wrap.Children.Add(table);
+        MainContentPanel.Children.Add(wrap);
     }
 
-    // ==================== 视图 5：导入与设置 ====================
+    // ==================== 06 导入与设置 ====================
 
     private void RenderSettingsView()
     {
-        var stCard = new Border { Style = (Style)FindResource("CardBorder"), Margin = new Thickness(0, 0, 0, 14) };
-        var ss = new StackPanel();
-        ss.Children.Add(new TextBlock { Text = "酒馆本体状态", FontSize = 18, FontWeight = FontWeights.Bold });
-        ss.Children.Add(new TextBlock
+        var head = new Border { BorderBrush = Res("BorderBrushSubtle"), BorderThickness = new Thickness(0, 0, 0, 1), Padding = new Thickness(26, 20, 26, 16) };
+        head.Child = new StackPanel
         {
-            Text = $"状态：{(_runtime.Valid ? "✔ 有效" : "✖ 无效")}   |   版本：v{_runtime.Version ?? "?"}   |   模式：{(_runtime.StMode == "copy" ? "复制导入（便携）" : "引用路径")}   |   node_modules：{(_runtime.HasNodeModules ? "已安装" : "未安装（启动前需 npm install）")}\n当前本体路径：{_runtime.StDir}\nProfiles 目录：{_runtime.ProfilesDir}",
-            FontFamily = new System.Windows.Media.FontFamily("Consolas"),
+            Children =
+            {
+                new TextBlock { Text = "导入与设置 // SYSTEM CONFIG", FontSize = 20, FontWeight = FontWeights.Bold },
+                new TextBlock { Text = "绑定 SillyTavern 本体（引用/复制双模式）、切换 A/C 双主题与启动偏好。", Foreground = Res("TextSubBrush"), FontSize = 12.5, Margin = new Thickness(0, 4, 0, 0) },
+            }
+        };
+        MainContentPanel.Children.Add(head);
+
+        var wrap = new StackPanel { Margin = new Thickness(26, 18, 26, 28) };
+
+        // 主题选择卡（A Slate Studio / C Graphite Signal）
+        var themeCard = new Border { Style = (Style)FindResource("CardBorder"), Margin = new Thickness(0, 0, 0, 16) };
+        var thSp = new StackPanel();
+        thSp.Children.Add(new TextBlock { Text = "界面主题（30% 隐性终末地工业风）", FontSize = 15, FontWeight = FontWeights.Bold, Margin = new Thickness(0, 0, 0, 10) });
+        var thRow = new StackPanel { Orientation = Orientation.Horizontal };
+        var btnSlate = MakeBtn("A. Slate Studio（浅色工业纸灰）", ThemeManager.CurrentTheme == ThemeManager.ThemeSlate ? "PrimaryBtn" : "BaseBtn", 0, 16, 8);
+        btnSlate.Click += (_, _) => SetTheme(ThemeManager.ThemeSlate);
+        var btnGraphite = MakeBtn("C. Graphite Signal（暗色碳钢高对比）", ThemeManager.CurrentTheme == ThemeManager.ThemeGraphite ? "PrimaryBtn" : "BaseBtn", 10, 16, 8);
+        btnGraphite.Click += (_, _) => SetTheme(ThemeManager.ThemeGraphite);
+        thRow.Children.Add(btnSlate); thRow.Children.Add(btnGraphite);
+        thSp.Children.Add(thRow);
+        themeCard.Child = thSp;
+        wrap.Children.Add(themeCard);
+
+        // 本体状态
+        var stCard = new Border { Style = (Style)FindResource("CardBorder"), Margin = new Thickness(0, 0, 0, 16) };
+        stCard.Child = new TextBlock
+        {
+            Text = $"本体状态：{(_runtime.Valid ? "✔ 有效" : "✖ 无效")}   //   版本：v{_runtime.Version ?? "?"}   //   模式：{(_runtime.StMode == "copy" ? "PORTABLE" : "REF")}   //   依赖：{(_runtime.HasNodeModules ? "已安装" : "未安装")}\n本体路径：{_runtime.StDir}\nProfiles：{_runtime.ProfilesDir}",
+            FontFamily = new System.Windows.Media.FontFamily("Cascadia Mono, Consolas"),
             FontSize = 12,
-            LineHeight = 23,
-            Foreground = (Brush)FindResource("TextSubBrush"),
-            Margin = new Thickness(0, 8, 0, 0),
-        });
-        stCard.Child = ss;
-        MainContentPanel.Children.Add(stCard);
+            LineHeight = 24,
+            Foreground = Res("TextSubBrush"),
+        };
+        wrap.Children.Add(stCard);
 
-        // 导入酒馆本体（原生文件夹选择弹窗！）
-        var impCard = new Border { Style = (Style)FindResource("CardBorder"), Margin = new Thickness(0, 0, 0, 14) };
+        // 导入酒馆本体
+        var impCard = new Border { Style = (Style)FindResource("CardBorder"), Margin = new Thickness(0, 0, 0, 16) };
         var is_ = new StackPanel();
-        is_.Children.Add(new TextBlock { Text = "导入 SillyTavern 本体（原生选目录弹窗）", FontSize = 16, FontWeight = FontWeights.Bold });
-        is_.Children.Add(new TextBlock { Text = "支持引用路径（优先相对路径，省磁盘）或复制导入（放进 launcher/runtime/SillyTavern/ 便携独立）。", Foreground = (Brush)FindResource("TextSubBrush"), FontSize = 12.5, Margin = new Thickness(0, 2, 0, 10) });
-
+        is_.Children.Add(new TextBlock { Text = "导入 / 切换 SillyTavern 本体", FontSize = 15, FontWeight = FontWeights.Bold, Margin = new Thickness(0, 0, 0, 10) });
         var pathDock = new DockPanel { Margin = new Thickness(0, 0, 0, 10) };
         var browseBtn = MakeBtn("选择文件夹…", "CyanBtn", 8, 12, 6);
         DockPanel.SetDock(browseBtn, Dock.Right);
@@ -1096,17 +1391,16 @@ public partial class MainWindow : Window
             using var fbd = new FolderBrowserDialog { Description = "选择 SillyTavern 本体根目录（含 server.js）" };
             if (fbd.ShowDialog() == System.Windows.Forms.DialogResult.OK) srcBox.Text = fbd.SelectedPath;
         };
-        pathDock.Children.Add(browseBtn);
-        pathDock.Children.Add(srcBox);
+        pathDock.Children.Add(browseBtn); pathDock.Children.Add(srcBox);
         is_.Children.Add(pathDock);
 
-        var rbRef = new RadioButton { Content = "引用路径模式（推荐，省空间）", IsChecked = _cfg.StMode != "copy", Margin = new Thickness(0, 0, 0, 6) };
-        var rbCopy = new RadioButton { Content = "复制导入模式（完整复制到启动器 runtime/SillyTavern/）", IsChecked = _cfg.StMode == "copy", Margin = new Thickness(0, 0, 0, 8) };
+        var rbRef = new RadioButton { Content = "引用路径模式（推荐，省磁盘）", IsChecked = _cfg.StMode != "copy", Margin = new Thickness(0, 0, 0, 6) };
+        var rbCopy = new RadioButton { Content = "复制导入模式（完整复制到 runtime/SillyTavern/）", IsChecked = _cfg.StMode == "copy", Margin = new Thickness(0, 0, 0, 8) };
         var relChk = new CheckBox { Content = "优先保存相对路径", IsChecked = true, Margin = new Thickness(0, 0, 0, 6) };
         var portProfChk = new CheckBox { Content = "复制模式时同时把 Profiles 目录切到 ./profiles", IsChecked = false, Margin = new Thickness(0, 0, 0, 12) };
         is_.Children.Add(rbRef); is_.Children.Add(rbCopy); is_.Children.Add(relChk); is_.Children.Add(portProfChk);
 
-        var impBtn = MakeBtn("导入 / 切换酒馆本体", "PrimaryBtn", 0, 16, 7);
+        var impBtn = MakeBtn("导入 / 切换本体", "PrimaryBtn", 0, 20, 8);
         impBtn.HorizontalAlignment = System.Windows.HorizontalAlignment.Left;
         impBtn.Click += (_, _) => SafeRun(() =>
         {
@@ -1117,16 +1411,15 @@ public partial class MainWindow : Window
         });
         is_.Children.Add(impBtn);
         impCard.Child = is_;
-        MainContentPanel.Children.Add(impCard);
+        wrap.Children.Add(impCard);
 
         // 启动器偏好
         var prefCard = new Border { Style = (Style)FindResource("CardBorder") };
         var ps = new StackPanel();
-        ps.Children.Add(new TextBlock { Text = "启动器偏好设置", FontSize = 16, FontWeight = FontWeights.Bold, Margin = new Thickness(0, 0, 0, 10) });
-
+        ps.Children.Add(new TextBlock { Text = "偏好设置", FontSize = 15, FontWeight = FontWeights.Bold, Margin = new Thickness(0, 0, 0, 10) });
         ps.Children.Add(MakeFieldLabel("Profiles 根目录"));
         var profDock = new DockPanel { Margin = new Thickness(0, 0, 0, 10) };
-        var pBrowse = MakeBtn("选择…", "BaseBtn", 8, 10, 5);
+        var pBrowse = MakeBtn("选择…", "BaseBtn", 8, 12, 5);
         DockPanel.SetDock(pBrowse, Dock.Right);
         var pBox = new TextBox { Text = _cfg.ProfilesDir, Style = (Style)FindResource("DarkTextBox") };
         pBrowse.Click += (_, _) => { using var fbd = new FolderBrowserDialog(); if (fbd.ShowDialog() == System.Windows.Forms.DialogResult.OK) pBox.Text = fbd.SelectedPath; };
@@ -1134,19 +1427,19 @@ public partial class MainWindow : Window
         ps.Children.Add(profDock);
 
         ps.Children.Add(MakeFieldLabel("默认启动方式"));
-        var lm = new ComboBox { Style = (Style)FindResource("DarkComboBox"), Width = 280, HorizontalAlignment = System.Windows.HorizontalAlignment.Left, Margin = new Thickness(0, 0, 0, 10) };
-        lm.Items.Add(new ComboBoxItem { Content = "后台静默运行（写入日志）", Tag = "background", IsSelected = _cfg.LaunchMode != "terminal" });
-        lm.Items.Add(new ComboBoxItem { Content = "弹出独立终端窗口", Tag = "terminal", IsSelected = _cfg.LaunchMode == "terminal" });
+        var lm = new ComboBox { Style = (Style)FindResource("DarkComboBox"), Width = 290, HorizontalAlignment = System.Windows.HorizontalAlignment.Left, Margin = new Thickness(0, 0, 0, 10) };
+        lm.Items.Add(new ComboBoxItem { Content = "内置托管终端（无黑框，实时输出）", Tag = "background", IsSelected = _cfg.LaunchMode != "terminal" });
+        lm.Items.Add(new ComboBoxItem { Content = "弹出独立 cmd 终端窗口", Tag = "terminal", IsSelected = _cfg.LaunchMode == "terminal" });
         ps.Children.Add(lm);
 
-        ps.Children.Add(MakeFieldLabel("新建时默认勾选的拓展 ID（逗号分隔）"));
+        ps.Children.Add(MakeFieldLabel("新建默认勾选拓展 ID（逗号分隔）"));
         var extBox = new TextBox { Text = string.Join(", ", _cfg.DefaultExtensions), Style = (Style)FindResource("DarkTextBox"), Margin = new Thickness(0, 0, 0, 10) };
         ps.Children.Add(extBox);
 
-        var trayChk = new CheckBox { Content = "关闭主窗口时最小化到系统托盘（不退出后台）", IsChecked = _cfg.MinimizeToTray, Margin = new Thickness(0, 0, 0, 12) };
+        var trayChk = new CheckBox { Content = "关闭主窗口时最小化到系统托盘（不中断托管进程）", IsChecked = _cfg.MinimizeToTray, Margin = new Thickness(0, 0, 0, 12) };
         ps.Children.Add(trayChk);
 
-        var saveBtn = MakeBtn("保存偏好设置", "PrimaryBtn", 0, 16, 7);
+        var saveBtn = MakeBtn("保存设置", "PrimaryBtn", 0, 20, 8);
         saveBtn.HorizontalAlignment = System.Windows.HorizontalAlignment.Left;
         saveBtn.Click += (_, _) =>
         {
@@ -1160,10 +1453,33 @@ public partial class MainWindow : Window
         };
         ps.Children.Add(saveBtn);
         prefCard.Child = ps;
-        MainContentPanel.Children.Add(prefCard);
+        wrap.Children.Add(prefCard);
+
+        MainContentPanel.Children.Add(wrap);
     }
 
-    // ==================== 进程控制 ====================
+    // ==================== 进程控制与主题切换 ====================
+
+    private void SetTheme(string themeId)
+    {
+        _cfg.Theme = themeId;
+        _store.Save(_cfg);
+        ThemeManager.Apply(themeId);
+        BtnThemeToggle.Content = ThemeManager.CurrentTheme == ThemeManager.ThemeSlate ? "THEME // 浅" : "THEME // 暗";
+        RenderTopbarAndSidebar();
+        RenderActiveView();
+        SetStatus($"已切换主题：{(ThemeManager.CurrentTheme == ThemeManager.ThemeSlate ? "Slate Studio (浅)" : "Graphite Signal (暗)")}");
+    }
+
+    private void OnToggleThemeClick(object sender, RoutedEventArgs e)
+    {
+        var next = ThemeManager.CurrentTheme == ThemeManager.ThemeSlate ? ThemeManager.ThemeGraphite : ThemeManager.ThemeSlate;
+        SetTheme(next);
+    }
+
+    private void OnMinClick(object sender, RoutedEventArgs e) => WindowState = WindowState.Minimized;
+    private void OnMaxClick(object sender, RoutedEventArgs e) => WindowState = WindowState == WindowState.Maximized ? WindowState.Normal : WindowState.Maximized;
+    private void OnCloseClick(object sender, RoutedEventArgs e) => Close();
 
     private async Task StartProfileAsync(ProfileInfo p)
     {
@@ -1171,18 +1487,19 @@ public partial class MainWindow : Window
         try
         {
             _startingIds.Add(p.Id);
+            _consoleProfileId = p.Id;
             RenderActiveView();
             _pm.Launch(p, _runtime.StDir, _cfg.LaunchMode);
-            SetStatus($"正在启动「{p.DisplayName}」(:{p.Port})…");
-            for (var i = 0; i < 14; i++)
+            SetStatus($"正在拉起 {p.DisplayName} (:{p.Port})…");
+            for (var i = 0; i < 16; i++)
             {
-                await Task.Delay(700);
+                await Task.Delay(650);
                 RefreshRuntimeOnly();
                 if (p.Runtime.Running) break;
             }
             _startingIds.Remove(p.Id);
-            if (p.Runtime.Running) { SetStatus($"「{p.DisplayName}」已上线 :{p.Runtime.ActivePort}"); ProcessManager.OpenBrowser(p.Runtime.Url); }
-            else SetStatus($"「{p.DisplayName}」已拉起，请查看日志确认启动状态");
+            if (p.Runtime.Running) { SetStatus($"{p.DisplayName} 已上线 :{p.Runtime.ActivePort}"); ProcessManager.OpenBrowser(p.Runtime.Url); }
+            else SetStatus($"{p.DisplayName} 已拉起，可在「02 托管终端」查看输出");
             RenderActiveView();
         }
         catch (Exception ex)
@@ -1197,11 +1514,11 @@ public partial class MainWindow : Window
     {
         try
         {
-            SetStatus($"正在重启「{p.DisplayName}」…");
+            SetStatus($"正在重启 {p.DisplayName}…");
             await _pm.RestartAsync(p, _runtime.StDir, _cfg.LaunchMode);
             await Task.Delay(1200);
             RefreshAll();
-            SetStatus($"「{p.DisplayName}」已重启");
+            SetStatus($"{p.DisplayName} 已重启");
         }
         catch (Exception ex) { MessageBox.Show(this, ex.Message, "重启失败", MessageBoxButton.OK, MessageBoxImage.Error); }
     }
@@ -1212,13 +1529,11 @@ public partial class MainWindow : Window
         try
         {
             await _pm.StopAsync(p.Runtime.Pid.Value);
-            SetStatus($"已停止「{p.DisplayName}」");
+            SetStatus($"已停止 {p.DisplayName}");
             RefreshAll();
         }
         catch (Exception ex) { MessageBox.Show(this, ex.Message, "停止失败", MessageBoxButton.OK, MessageBoxImage.Error); }
     }
-
-    // ==================== 事件 & UI 辅助 ====================
 
     private void OnNavClick(object sender, RoutedEventArgs e)
     {
@@ -1237,15 +1552,16 @@ public partial class MainWindow : Window
     {
         if (!_runtime.Valid || _profiles.Count == 0)
         {
-            MessageBox.Show(this, "请先在「导入与设置」中接入有效的 SillyTavern 本体喵！", "提示", MessageBoxButton.OK, MessageBoxImage.Information);
+            MessageBox.Show(this, "请先在「06 导入与设置」接入有效的 SillyTavern 本体喵！", "提示", MessageBoxButton.OK, MessageBoxImage.Information);
             return;
         }
         var wz = new NewProfileWizardWindow(_store, _svc, _cfg, _profiles, _suggestedPort) { Owner = this };
         if (wz.ShowDialog() == true && wz.CreatedResult is not null)
         {
             _selectedId = wz.CreatedResult.Profile.Id;
+            _consoleProfileId = _selectedId;
             _activeView = "instances";
-            SetStatus($"已创建「{wz.CreatedResult.Profile.DisplayName}」(:{wz.CreatedResult.Profile.Port})");
+            SetStatus($"已创建 {wz.CreatedResult.Profile.DisplayName} (:{wz.CreatedResult.Profile.Port})");
             RefreshAll();
             if (wz.LaunchAfterCreate)
             {
@@ -1255,79 +1571,77 @@ public partial class MainWindow : Window
         }
     }
 
+    // ==================== UI 辅助 ====================
+
     private void AddMiniCheckGroup(StackPanel host, string title, IEnumerable<(string Key, string Label)> items, HashSet<string> set)
     {
         var list = items.ToList();
-        var dp = new DockPanel { Margin = new Thickness(0, 8, 0, 4) };
+        var dp = new DockPanel { Margin = new Thickness(0, 10, 0, 4) };
         var btns = new StackPanel { Orientation = Orientation.Horizontal };
-        var all = MakeBtn("全选", "BaseBtn", 0, 6, 2); all.FontSize = 11;
+        var all = MakeBtn("全选", "BaseBtn", 0, 8, 2); all.FontSize = 11;
         all.Click += (_, _) => { foreach (var i in list) set.Add(i.Key); RenderActiveView(); };
-        var none = MakeBtn("清空", "BaseBtn", 4, 6, 2); none.FontSize = 11;
+        var none = MakeBtn("清空", "BaseBtn", 4, 8, 2); none.FontSize = 11;
         none.Click += (_, _) => { set.Clear(); RenderActiveView(); };
         btns.Children.Add(all); btns.Children.Add(none);
         DockPanel.SetDock(btns, Dock.Right);
         dp.Children.Add(btns);
-        dp.Children.Add(new TextBlock { Text = $"{title}（已选 {set.Count}/{list.Count}）", FontSize = 12, FontWeight = FontWeights.SemiBold, Foreground = (Brush)FindResource("TextSubBrush"), VerticalAlignment = VerticalAlignment.Center });
+        dp.Children.Add(new TextBlock { Text = $"{title} [{set.Count}/{list.Count}]", FontFamily = new System.Windows.Media.FontFamily("Cascadia Mono, Consolas"), FontSize = 11.5, Foreground = Res("TextSubBrush"), VerticalAlignment = VerticalAlignment.Center });
         host.Children.Add(dp);
 
         var inner = new StackPanel();
         foreach (var (k, l) in list)
         {
-            var chk = new CheckBox { Content = l, IsChecked = set.Contains(k), FontSize = 12, Margin = new Thickness(0, 2, 0, 2) };
-            chk.Checked += (_, _) => set.Add(k);
-            chk.Unchecked += (_, _) => set.Remove(k);
+            var chk = new CheckBox { Content = l, IsChecked = set.Contains(k), FontSize = 12, Margin = new Thickness(0, 3, 0, 3) };
+            chk.Click += (_, _) => { if (chk.IsChecked == true) set.Add(k); else set.Remove(k); };
             inner.Children.Add(chk);
         }
-        if (list.Count == 0) inner.Children.Add(new TextBlock { Text = "无项目", FontSize = 11.5, Foreground = (Brush)FindResource("TextMutedBrush") });
+        if (list.Count == 0) inner.Children.Add(new TextBlock { Text = "无项目", FontSize = 11.5, Foreground = Res("TextMutedBrush") });
         host.Children.Add(new Border
         {
-            Background = Dialogs.BrushFromHex("#0D131E"),
-            BorderBrush = (Brush)FindResource("BorderBrushSubtle"),
+            Background = Res("BgInputBrush"),
+            BorderBrush = Res("BorderBrushSubtle"),
             BorderThickness = new Thickness(1),
-            CornerRadius = new CornerRadius(7),
-            Padding = new Thickness(8, 5, 8, 5),
+            Padding = new Thickness(9, 6, 9, 6),
             Child = new ScrollViewer { Content = inner, MaxHeight = 115, VerticalScrollBarVisibility = ScrollBarVisibility.Auto },
         });
     }
 
-    private Border MakeDiffLine(string text, bool hasFix, string fixLabel, Action onFix)
+    private Border MakeDiffLine(string text, bool hasFix, string fixLabel, Action onFix, bool bottomBorder)
     {
-        var row = MakeListRow();
+        var row = MakeLedgerRow(bottomBorder);
         var dp = new DockPanel();
         if (hasFix)
         {
-            var btn = MakeBtn(fixLabel, "PrimaryBtn", 8, 10, 4);
+            var btn = MakeBtn(fixLabel, "PrimaryBtn", 8, 12, 4);
             btn.Click += (_, _) => SafeRun(onFix);
             DockPanel.SetDock(btn, Dock.Right);
             dp.Children.Add(btn);
         }
         else
         {
-            var ok = new TextBlock { Text = "✔ 已齐", Foreground = Dialogs.BrushFromHex("#6EE7B7"), FontSize = 12, VerticalAlignment = VerticalAlignment.Center };
+            var ok = new TextBlock { Text = "OK", FontFamily = new System.Windows.Media.FontFamily("Cascadia Mono, Consolas"), Foreground = Res("StatusOnBrush"), FontSize = 12, FontWeight = FontWeights.SemiBold, VerticalAlignment = VerticalAlignment.Center };
             DockPanel.SetDock(ok, Dock.Right);
             dp.Children.Add(ok);
         }
-        dp.Children.Add(new TextBlock { Text = text, VerticalAlignment = VerticalAlignment.Center, FontSize = 12.5 });
+        dp.Children.Add(new TextBlock { Text = text, VerticalAlignment = VerticalAlignment.Center, FontSize = 12.5, Foreground = Res("TextPrimaryBrush") });
         row.Child = dp;
         return row;
     }
 
-    private Border MakeListRow() => new()
+    private Border MakeLedgerRow(bool bottomBorder) => new()
     {
-        Background = (Brush)FindResource("BgCardBrush"),
-        BorderBrush = (Brush)FindResource("BorderBrushSubtle"),
-        BorderThickness = new Thickness(1),
-        CornerRadius = new CornerRadius(8),
-        Padding = new Thickness(12, 8, 12, 8),
-        Margin = new Thickness(0, 0, 0, 6),
+        Background = Res("BgPanelBrush"),
+        BorderBrush = Res("BorderBrushSubtle"),
+        BorderThickness = new Thickness(0, 0, 0, bottomBorder ? 1 : 0),
+        Padding = new Thickness(14, 11, 14, 11),
     };
 
     private TextBlock EmptyText(string s) => new()
     {
         Text = s,
-        Foreground = (Brush)FindResource("TextMutedBrush"),
+        Foreground = Res("TextMutedBrush"),
         HorizontalAlignment = System.Windows.HorizontalAlignment.Center,
-        Margin = new Thickness(0, 22, 0, 22),
+        Margin = new Thickness(0, 26, 0, 26),
     };
 
     private TextBlock MakeFieldLabel(string s) => new()
@@ -1335,8 +1649,8 @@ public partial class MainWindow : Window
         Text = s,
         FontSize = 12,
         FontWeight = FontWeights.SemiBold,
-        Foreground = (Brush)FindResource("TextSubBrush"),
-        Margin = new Thickness(0, 0, 0, 4),
+        Foreground = Res("TextSubBrush"),
+        Margin = new Thickness(0, 0, 0, 5),
     };
 
     private Button MakeBtn(string text, string styleKey, double leftMargin, double padX, double padY) => new()

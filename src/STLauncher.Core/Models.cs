@@ -17,7 +17,15 @@ public sealed class LauncherConfig
     public string LaunchMode { get; set; } = "background"; // "background" | "terminal"
     public List<string> DefaultExtensions { get; set; } = ["JS-Slash-Runner", "ST-Prompt-Template"];
     public bool MinimizeToTray { get; set; } = true;
+    public string Theme { get; set; } = "graphite"; // "slate" (A 浅色) | "graphite" (C 暗色)
     public Dictionary<string, ProfileMeta> ProfileMeta { get; set; } = new(StringComparer.OrdinalIgnoreCase);
+}
+
+public sealed class ConsoleLogLine
+{
+    public DateTime Timestamp { get; set; }
+    public string Stream { get; set; } = "out"; // "out" | "err" | "sys"
+    public string Text { get; set; } = string.Empty;
 }
 
 public sealed class StRuntimeInfo

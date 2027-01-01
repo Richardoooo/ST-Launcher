@@ -13,4 +13,11 @@ public partial class App : System.Windows.Application
             e.Handled = true;
         };
     }
+
+    protected override void OnStartup(StartupEventArgs e)
+    {
+        base.OnStartup(e);
+        var store = new STLauncher.Core.ConfigStore();
+        ThemeManager.Apply(store.Load().Theme);
+    }
 }

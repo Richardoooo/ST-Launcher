@@ -70,12 +70,12 @@ public static class Dialogs
             {
                 var chk = ProcessManager.CheckPort(allProfiles, pt, p.Id);
                 portHint.Text = chk.Available ? $"✔ {chk.Reason}" : $"✖ {chk.Reason}";
-                portHint.Foreground = BrushFromHex(chk.Available ? "#6EE7B7" : "#FB7185");
+                portHint.Foreground = (Brush)System.Windows.Application.Current.Resources[chk.Available ? "StatusOnBrush" : "DangerBrush"];
             }
             else
             {
                 portHint.Text = "请输入有效数字端口";
-                portHint.Foreground = BrushFromHex("#FB7185");
+                portHint.Foreground = (Brush)System.Windows.Application.Current.Resources["DangerBrush"];
             }
         };
         root.Children.Add(portHint);

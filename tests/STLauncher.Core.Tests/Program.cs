@@ -123,9 +123,12 @@ try
     try { svc.DeleteProfile("main"); } catch (InvalidOperationException) { blockedMain = true; }
     Assert(blockedMain, "main deletion should be blocked");
 
-    // 8. 毫秒级原生端口表检查
+    // 8. 毫秒级原生端口表检查 + 托管终端缓冲测试
     var rt = pm.RefreshRuntime(StScanner.ScanAllProfiles(store, cfg));
     Assert(rt.Profiles.Count == 1, "Runtime match count mismatch");
+    var console = pm.GetConsole("main");
+    console.Clear();
+    Assert(console.Snapshot().Count == 0, "Console clear failed");
 
     // 9. 复制导入便携模式
     var (copiedRuntime, copiedBytes) = store.ImportSillyTavern(fakeSt, "copy", useRelativePath: true, excludeBackups: true);

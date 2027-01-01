@@ -88,8 +88,8 @@ public partial class NewProfileWizardWindow : Window
                 FontWeight = FontWeights.SemiBold,
                 Cursor = System.Windows.Input.Cursors.Hand,
                 Background = i == _step ? (Brush)FindResource("AccentSoftBrush") : Brushes.Transparent,
-                Foreground = i == _step ? Dialogs.BrushFromHex("#6EE7B7") : (Brush)FindResource("TextMutedBrush"),
-                BorderBrush = i == _step ? Dialogs.BrushFromHex("#5510B981") : Brushes.Transparent,
+                Foreground = i == _step ? (Brush)FindResource("TextPrimaryBrush") : (Brush)FindResource("TextMutedBrush"),
+                BorderBrush = i == _step ? (Brush)FindResource("AccentBrush") : Brushes.Transparent,
                 BorderThickness = new Thickness(1),
             };
             btn.Click += (_, _) => { _step = idx; RenderStep(); };
