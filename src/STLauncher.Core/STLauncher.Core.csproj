@@ -1,0 +1,9 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <TargetFramework>net9.0</TargetFramework>
+    <Nullable>enable</Nullable>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <RootNamespace>STLauncher.Core</RootNamespace>
+    <AssemblyName>STLauncher.Core</AssemblyName>
+  </PropertyGroup>
+</Project>

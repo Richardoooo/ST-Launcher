@@ -1,0 +1,16 @@
+bin/
+obj/
+.vs/
+*.user
+*.suo
+*.log
+*.pid
+publish/
+data/
+runtime/
+profiles/
+_archived/
+sandbox-st/
+sandbox-profiles/
+.DS_Store
+Thumbs.db
