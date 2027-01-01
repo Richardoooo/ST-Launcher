@@ -52,7 +52,7 @@ public static class Dialogs
 
     public static bool ShowEditDialog(Window owner, ProfileInfo p, AssetSyncService svc, IEnumerable<ProfileInfo> allProfiles)
     {
-        var win = CreateBaseDialog(owner, $"编辑 · {p.DisplayName}", 500, 420);
+        var win = CreateBaseDialog(owner, $"编辑 · {p.DisplayName}", 520, 495);
         var selectedColor = string.IsNullOrWhiteSpace(p.Color) ? "#38BDF8" : p.Color;
 
         var root = new StackPanel { Margin = new Thickness(20) };
@@ -83,6 +83,24 @@ public static class Dialogs
         root.Children.Add(MakeLabel("备注", 12));
         var noteBox = MakeTextBox(p.Note);
         root.Children.Add(noteBox);
+
+        var csrfChk = new CheckBox
+        {
+            Content = "关闭 CSRF 保护（允许多端口同时打开，重启生效）",
+            IsChecked = p.DisableCsrfProtection,
+            Margin = new Thickness(0, 14, 0, 0),
+        };
+        root.Children.Add(csrfChk);
+        root.Children.Add(new TextBlock
+        {
+            Text = p.Listen
+                ? "当前实例已开启对外监听（listen: true），不建议关闭 CSRF 保护。"
+                : "多个实例同时用 127.0.0.1 打开会共用浏览器 Cookie 并提示 Invalid CSRF token，纯本机可按需关闭。",
+            FontSize = 11.5,
+            TextWrapping = TextWrapping.Wrap,
+            Margin = new Thickness(23, 4, 0, 0),
+            Foreground = (Brush)System.Windows.Application.Current.Resources[p.Listen ? "WarnBrush" : "TextMutedBrush"],
+        });
 
         root.Children.Add(MakeLabel("图标色标", 12));
         var swatchPanel = new WrapPanel { Margin = new Thickness(0, 4, 0, 0) };
@@ -122,7 +140,13 @@ public static class Dialogs
             {
                 if (!int.TryParse(portBox.Text.Trim(), out var nextPort))
                     throw new InvalidOperationException("端口必须是数字。");
-                svc.UpdateProfile(p.Id, nameBox.Text.Trim(), nextPort, noteBox.Text, selectedColor);
+                var nextDisableCsrf = csrfChk.IsChecked == true;
+                if (nextDisableCsrf && !p.DisableCsrfProtection && p.Listen)
+                {
+                    if (MessageBox.Show(win, "该实例已开启对外监听（listen: true），关闭 CSRF 保护会降低安全性。\n确认仍要关闭吗？", "安全提示", MessageBoxButton.YesNo, MessageBoxImage.Warning) != MessageBoxResult.Yes)
+                        return;
+                }
+                svc.UpdateProfile(p.Id, nameBox.Text.Trim(), nextPort, noteBox.Text, selectedColor, disableCsrfProtection: nextDisableCsrf);
                 ok = true;
                 win.Close();
             }

@@ -267,7 +267,39 @@ try
     svc.DeleteProfile("KeepPeer", permanent: true);
     svc.DeleteProfile("DisabledPeer", permanent: true);
 
-    // 14. 复制导入便携模式
+    // 14. CSRF protection parsing, patching (including CRLF & newline preservation), create/edit, and batch skip listen:true
+    var crlfSample = "dataRoot: ./data\r\nport: 8000\r\nlisten: false\r\nextensions:\r\n  enabled: true\r\n  autoUpdate: true\r\ndisableCsrfProtection: false\r\n";
+    var crlfPatched = YamlConfigHelper.Patch(crlfSample, port: 12399, extensionsEnabled: true, disableCsrfProtection: true);
+    Assert(crlfPatched.Contains("  enabled: true\r\n  autoUpdate: true\r\n"), "Patch must preserve CRLF newline after extensions.enabled");
+    Assert(crlfPatched.Contains("disableCsrfProtection: true\r\n") && crlfPatched.Contains("port: 12399\r\n"), "Patch must update CRLF port and CSRF cleanly");
+
+    var csrfOff = svc.CreateProfile(new CreateProfileRequest { Name = "CsrfOff", Port = 12511, SourceId = "main", DisableCsrfProtection = true });
+    Assert(csrfOff.Profile.DisableCsrfProtection, "CreateProfile should write disableCsrfProtection: true when requested");
+    Assert(File.ReadAllText(csrfOff.Profile.ConfigPath).Contains("disableCsrfProtection: true"), "config.yaml should contain disableCsrfProtection: true");
+
+    var csrfOn = svc.CreateProfile(new CreateProfileRequest { Name = "CsrfListen", Port = 12512, SourceId = "main", DisableCsrfProtection = false });
+    Assert(!csrfOn.Profile.DisableCsrfProtection, "CreateProfile default should keep CSRF enabled (false)");
+    // Mark CsrfListen as listen: true
+    File.WriteAllText(csrfOn.Profile.ConfigPath, YamlConfigHelper.Patch(File.ReadAllText(csrfOn.Profile.ConfigPath), listen: true));
+
+    // Patching port AND CSRF simultaneously must preserve both changes
+    svc.UpdateProfile("CsrfOff", port: 12513, disableCsrfProtection: false);
+    var updatedOff = StScanner.FindProfile(store, cfg, "CsrfOff")!;
+    Assert(updatedOff.Port == 12513 && !updatedOff.DisableCsrfProtection, "UpdateProfile port+CSRF patch failed");
+
+    // Batch disable skipping listen: true
+    var batchOff = svc.SetCsrfProtectionBatch(disableCsrf: true, skipListening: true);
+    Assert(StScanner.FindProfile(store, cfg, "CsrfOff")!.DisableCsrfProtection, "Batch disable should turn off local profile CSRF");
+    Assert(!StScanner.FindProfile(store, cfg, "CsrfListen")!.DisableCsrfProtection, "Batch disable must skip listen: true profile");
+    Assert(batchOff.Any(r => r.TargetId == "CsrfListen" && r.Message.Contains("跳过")), "Batch result should report skipped listen profile");
+
+    // Batch restore all
+    svc.SetCsrfProtectionBatch(disableCsrf: false, skipListening: false);
+    Assert(!StScanner.FindProfile(store, cfg, "CsrfOff")!.DisableCsrfProtection && !StScanner.FindProfile(store, cfg, "main")!.DisableCsrfProtection, "Batch restore should re-enable CSRF");
+    svc.DeleteProfile("CsrfOff", permanent: true);
+    svc.DeleteProfile("CsrfListen", permanent: true);
+
+    // 15. 复制导入便携模式
     var (copiedRuntime, copiedBytes) = store.ImportSillyTavern(fakeSt, "copy", useRelativePath: true, excludeBackups: true);
     Assert(copiedRuntime.Valid && copiedRuntime.StMode == "copy" && copiedBytes > 0, "Copy import failed");
 

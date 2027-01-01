@@ -62,7 +62,7 @@ public sealed class AssetSyncService
             ? File.ReadAllText(templateCfgPath)
             : "dataRoot: ./data\nport: 8000\nlisten: false\n";
         var cfgPath = Path.Combine(profileDir, "config.yaml");
-        File.WriteAllText(cfgPath, YamlConfigHelper.Patch(templateText, dataRoot.Replace('\\', '/'), port, false, true));
+        File.WriteAllText(cfgPath, YamlConfigHelper.Patch(templateText, dataRoot.Replace('\\', '/'), port, false, true, req.DisableCsrfProtection));
 
         // 顺手生成双击启动 .bat（无 BOM UTF-8，避免 cmd 报错）
         var displayName = req.Name.Trim();
@@ -196,28 +196,39 @@ public sealed class AssetSyncService
         return StScanner.FindProfile(_store, cfg, id)!;
     }
 
-    public ProfileInfo UpdateProfile(string id, string? displayName = null, int? port = null, string? note = null, string? color = null, IEnumerable<string>? disabledExtensions = null)
+    public ProfileInfo UpdateProfile(string id, string? displayName = null, int? port = null, string? note = null, string? color = null, IEnumerable<string>? disabledExtensions = null, bool? disableCsrfProtection = null)
     {
         var cfg = _store.Load();
         var (stDir, _, _) = _store.GetResolvedPaths(cfg);
         var profile = StScanner.FindProfile(_store, cfg, id)
             ?? throw new InvalidOperationException($"未找到 Profile: {id}");
 
-        if (port.HasValue && port.Value != profile.Port)
+        var portChanged = port.HasValue && port.Value != profile.Port;
+        var csrfChanged = disableCsrfProtection.HasValue && disableCsrfProtection.Value != profile.DisableCsrfProtection;
+        if (portChanged || csrfChanged)
         {
-            var others = StScanner.ScanAllProfiles(_store, cfg).Where(p => p.Id != profile.Id);
-            var chk = ProcessManager.CheckPort(others, port.Value);
-            if (!chk.Available && chk.Reason.Contains("配置"))
-                throw new InvalidOperationException(chk.Reason);
+            if (portChanged)
+            {
+                var others = StScanner.ScanAllProfiles(_store, cfg).Where(p => p.Id != profile.Id);
+                var chk = ProcessManager.CheckPort(others, port!.Value);
+                if (!chk.Available && chk.Reason.Contains("配置"))
+                    throw new InvalidOperationException(chk.Reason);
+            }
 
             var raw = File.Exists(profile.ConfigPath)
                 ? File.ReadAllText(profile.ConfigPath)
                 : (File.Exists(Path.Combine(stDir, "default", "config.yaml")) ? File.ReadAllText(Path.Combine(stDir, "default", "config.yaml")) : "dataRoot: ./data\nport: 8000\n");
             if (File.Exists(profile.ConfigPath))
-                BackupFiles(profile.UserDir, profile.ConfigPath, ["config.yaml"], "port-edit");
-            File.WriteAllText(profile.ConfigPath, YamlConfigHelper.Patch(raw, port: port.Value));
-            if (!profile.IsMain)
-                File.WriteAllText(Path.Combine(profile.ProfileDir, $"启动{profile.Id}档.bat"), BuildLaunchBat(displayName ?? profile.DisplayName, port.Value, stDir, profile.ConfigPath, false), new UTF8Encoding(false));
+                BackupFiles(profile.UserDir, profile.ConfigPath, ["config.yaml"], portChanged ? "port-edit" : "csrf-edit");
+
+            var patched = YamlConfigHelper.Patch(
+                raw,
+                port: portChanged ? port : null,
+                disableCsrfProtection: csrfChanged ? disableCsrfProtection : null);
+            File.WriteAllText(profile.ConfigPath, patched);
+
+            if (portChanged && !profile.IsMain)
+                File.WriteAllText(Path.Combine(profile.ProfileDir, $"启动{profile.Id}档.bat"), BuildLaunchBat(displayName ?? profile.DisplayName, port!.Value, stDir, profile.ConfigPath, false), new UTF8Encoding(false));
         }
 
         if (disabledExtensions is not null)
@@ -243,6 +254,42 @@ public sealed class AssetSyncService
         }
 
         return StScanner.FindProfile(_store, cfg, profile.Id)!;
+    }
+
+    public List<OperationItemResult> SetCsrfProtectionBatch(bool disableCsrf, bool skipListening = true)
+    {
+        var cfg = _store.Load();
+        var allProfiles = StScanner.ScanAllProfiles(_store, cfg);
+        var results = new List<OperationItemResult>();
+        foreach (var p in allProfiles)
+        {
+            try
+            {
+                if (disableCsrf && skipListening && p.Listen)
+                {
+                    results.Add(new OperationItemResult { TargetId = p.Id, DisplayName = p.DisplayName, Ok = true, Message = "已跳过（对外监听 listen: true）" });
+                    continue;
+                }
+                if (p.DisableCsrfProtection == disableCsrf)
+                {
+                    results.Add(new OperationItemResult { TargetId = p.Id, DisplayName = p.DisplayName, Ok = true, Message = "无需变更" });
+                    continue;
+                }
+                UpdateProfile(p.Id, disableCsrfProtection: disableCsrf);
+                results.Add(new OperationItemResult
+                {
+                    TargetId = p.Id,
+                    DisplayName = p.DisplayName,
+                    Ok = true,
+                    Message = disableCsrf ? "已关闭 CSRF（重启生效）" : "已恢复 CSRF（重启生效）",
+                });
+            }
+            catch (Exception ex)
+            {
+                results.Add(new OperationItemResult { TargetId = p.Id, DisplayName = p.DisplayName, Ok = false, Message = ex.Message });
+            }
+        }
+        return results;
     }
 
     public string DeleteProfile(string id, bool permanent = false)

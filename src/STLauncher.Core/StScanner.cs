@@ -38,6 +38,7 @@ public static partial class StScanner
                 Port = parsed.Port,
                 Listen = parsed.Listen,
                 ExtensionsEnabled = parsed.ExtensionsEnabled,
+                DisableCsrfProtection = parsed.DisableCsrfProtection,
                 Counts = GetQuickCounts(userDir),
             });
         }
@@ -68,6 +69,7 @@ public static partial class StScanner
                     Port = parsed.Port,
                     Listen = parsed.Listen,
                     ExtensionsEnabled = parsed.ExtensionsEnabled,
+                    DisableCsrfProtection = parsed.DisableCsrfProtection,
                     Counts = GetQuickCounts(userDir),
                 });
             }

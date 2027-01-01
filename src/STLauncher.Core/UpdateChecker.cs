@@ -22,7 +22,7 @@ public sealed class UpdateCheckResult
 
 public static class UpdateChecker
 {
-    public const string AppVersion = "1.1.2";
+    public const string AppVersion = "1.2.0";
     public const string RepoOwner = "Richardoooo";
     public const string RepoName = "ST-Launcher";
     public const string LatestReleaseApiUrl = $"https://api.github.com/repos/{RepoOwner}/{RepoName}/releases/latest";

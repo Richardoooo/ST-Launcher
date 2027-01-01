@@ -9,6 +9,7 @@ public sealed class ParsedStConfig
     public int Port { get; set; } = 8000;
     public bool Listen { get; set; }
     public bool ExtensionsEnabled { get; set; } = true;
+    public bool DisableCsrfProtection { get; set; }
     public string RawText { get; set; } = string.Empty;
 }
 
@@ -21,6 +22,7 @@ public static partial class YamlConfigHelper
         var dataRootMatch = DataRootRegex().Match(text);
         var portMatch = PortRegex().Match(text);
         var listenMatch = ListenRegex().Match(text);
+        var csrfMatch = DisableCsrfRegex().Match(text);
         var extBlockMatch = ExtBlockRegex().Match(text);
 
         var extensionsEnabled = true;
@@ -44,11 +46,12 @@ public static partial class YamlConfigHelper
             Port = portMatch.Success && int.TryParse(portMatch.Groups[1].Value, out var p) ? p : 8000,
             Listen = listenMatch.Success && listenMatch.Groups[1].Value.Equals("true", StringComparison.OrdinalIgnoreCase),
             ExtensionsEnabled = extensionsEnabled,
+            DisableCsrfProtection = csrfMatch.Success && csrfMatch.Groups[1].Value.Equals("true", StringComparison.OrdinalIgnoreCase),
             RawText = text,
         };
     }
 
-    public static string Patch(string rawText, string? dataRoot = null, int? port = null, bool? listen = null, bool? extensionsEnabled = null)
+    public static string Patch(string rawText, string? dataRoot = null, int? port = null, bool? listen = null, bool? extensionsEnabled = null, bool? disableCsrfProtection = null)
     {
         var eol = rawText.Contains("\r\n") ? "\r\n" : "\n";
         var output = rawText;
@@ -76,6 +79,20 @@ public static partial class YamlConfigHelper
             output = ListenRegex().IsMatch(output)
                 ? ListenRegex().Replace(output, $"listen: {v}", 1)
                 : $"listen: {v}{eol}{output}";
+        }
+
+        if (disableCsrfProtection.HasValue)
+        {
+            var v = disableCsrfProtection.Value ? "true" : "false";
+            if (DisableCsrfRegex().IsMatch(output))
+            {
+                output = DisableCsrfRegex().Replace(output, $"disableCsrfProtection: {v}", 1);
+            }
+            else
+            {
+                var sep = output.EndsWith('\n') ? string.Empty : eol;
+                output += $"{sep}disableCsrfProtection: {v}{eol}";
+            }
         }
 
         if (extensionsEnabled.HasValue)
@@ -111,18 +128,21 @@ public static partial class YamlConfigHelper
         return s;
     }
 
-    [GeneratedRegex(@"^dataRoot:\s*(.+?)\s*$", RegexOptions.Multiline)]
+    [GeneratedRegex(@"^dataRoot:[ \t]*(.+?)[ \t]*(?=\r?$)", RegexOptions.Multiline)]
     private static partial Regex DataRootRegex();
 
-    [GeneratedRegex(@"^port:\s*(\d+)\s*$", RegexOptions.Multiline)]
+    [GeneratedRegex(@"^port:[ \t]*(\d+)[ \t]*(?=\r?$)", RegexOptions.Multiline)]
     private static partial Regex PortRegex();
 
-    [GeneratedRegex(@"^listen:\s*(true|false)\s*$", RegexOptions.Multiline | RegexOptions.IgnoreCase)]
+    [GeneratedRegex(@"^listen:[ \t]*(true|false)[ \t]*(?=\r?$)", RegexOptions.Multiline | RegexOptions.IgnoreCase)]
     private static partial Regex ListenRegex();
 
-    [GeneratedRegex(@"^extensions:\s*\r?\n((?:[ \t]+.*\r?\n?)*)", RegexOptions.Multiline)]
+    [GeneratedRegex(@"^disableCsrfProtection:[ \t]*(true|false)[ \t]*(?=\r?$)", RegexOptions.Multiline | RegexOptions.IgnoreCase)]
+    private static partial Regex DisableCsrfRegex();
+
+    [GeneratedRegex(@"^extensions:[ \t]*\r?\n((?:[ \t]+.*\r?\n?)*)", RegexOptions.Multiline)]
     private static partial Regex ExtBlockRegex();
 
-    [GeneratedRegex(@"^([ \t]+)enabled:\s*(true|false)\s*$", RegexOptions.Multiline | RegexOptions.IgnoreCase)]
+    [GeneratedRegex(@"^([ \t]+)enabled:[ \t]*(true|false)[ \t]*(?=\r?$)", RegexOptions.Multiline | RegexOptions.IgnoreCase)]
     private static partial Regex EnabledRegex();
 }

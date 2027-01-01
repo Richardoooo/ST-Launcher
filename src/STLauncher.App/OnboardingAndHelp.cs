@@ -375,6 +375,7 @@ public sealed class OnboardingWindow : Window
             ("02", "托管终端", "启动时默认不弹黑框，所有 STDOUT / STDERR / 退出码实时进内置终端，支持筛选、仅看错误与复制。"),
             ("03", "批量分发中心", "以后拿到新预设或新 API Key，不用一个个档去改——一键群发给选中或全部 Profile，改前自动备份。"),
             ("04", "差异体检 & 归档箱", "SHA-256 哈希脱敏对比哪份 secrets 最新、哪个档缺预设，一键补齐；删除的档先安全进归档箱随时可恢复。"),
+            ("05", "多开报错 Invalid CSRF token？", "多个酒馆同时用 127.0.0.1 打开时，浏览器会共用 Cookie 并互相顶掉，导致报错。纯本机可在「编辑」或「06 导入与设置」关闭 CSRF 保护并重启。"),
         };
 
         var frame = new Border { BorderBrush = Res("BorderBrushSubtle"), BorderThickness = new Thickness(1) };
@@ -451,6 +452,7 @@ public static class HelpGuideDialog
             ("02", "新建 Profile 时怎么勾选最舒服？", "拓展默认勾选「酒馆助手 + 提示词模板」；API 推荐选「安全合并」保留所有唯一 Key；预设步骤可单独切换到其他已有 Profile 导入；端口会自动避开冲突。"),
             ("03", "托管终端 & 外部启动接管", "通过本启动器「启动实例」会在后台无黑框运行，并在「02 托管终端」实时输出（支持过滤 / 仅看 ERR / 自动滚屏）。如果某档是以前用黑框或 .bat 启动的，重启一次即可切入托管。"),
             ("04", "备份、差异体检与归档箱", "所有批量同步与修改前都会自动快照至 _launcher_backups/；在「04 差异体检」可一键看出哪份 secrets 最新并补齐缺失预设；删除的子 Profile 默认安全进入「05 归档箱」，随时可恢复。"),
+            ("05", "多开提示 Invalid CSRF token 怎么办？", "酒馆默认开启 CSRF 保护。同一个浏览器同时打开多个 127.0.0.1 端口时，Cookie 会互相覆盖，切回旧网页就会报 Invalid CSRF token。\n解决办法：仅在本机使用时，可在「编辑」单个实例、「新建向导」最后一步，或「06 导入与设置」批量关闭 CSRF 保护并重启；若托管终端检测到该报错，也会提示一键处理。若实例开启了对外监听（listen: true），不建议关闭。"),
         };
 
         var frame = new Border { BorderBrush = Res("BorderBrushSubtle"), BorderThickness = new Thickness(1) };

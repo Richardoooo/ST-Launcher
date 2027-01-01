@@ -42,6 +42,7 @@ public partial class NewProfileWizardWindow : Window
     private bool _syncGeneral;
     private bool _syncRegex;
     private bool _syncTh;
+    private bool _disableCsrf;
     private bool _launchAfter = true;
 
     public CreateProfileResult? CreatedResult { get; private set; }
@@ -280,9 +281,19 @@ public partial class NewProfileWizardWindow : Window
         g.Checked += (_, _) => _syncGeneral = true; g.Unchecked += (_, _) => _syncGeneral = false;
         var r = new CheckBox { Content = $"同步正则脚本 ({src.RegexCount} 条)", IsChecked = _syncRegex, Margin = new Thickness(0, 0, 0, 6) };
         r.Checked += (_, _) => _syncRegex = true; r.Unchecked += (_, _) => _syncRegex = false;
-        var t = new CheckBox { Content = "同步酒馆助手设置", IsChecked = _syncTh, Margin = new Thickness(0, 0, 0, 14) };
+        var t = new CheckBox { Content = "同步酒馆助手设置", IsChecked = _syncTh, Margin = new Thickness(0, 0, 0, 10) };
         t.Checked += (_, _) => _syncTh = true; t.Unchecked += (_, _) => _syncTh = false;
-        p.Children.Add(g); p.Children.Add(r); p.Children.Add(t);
+        var csrfChk = new CheckBox { Content = "关闭 CSRF 保护（允许多端口同时打开，仅建议纯本机使用）", IsChecked = _disableCsrf, Margin = new Thickness(0, 2, 0, 3) };
+        csrfChk.Checked += (_, _) => _disableCsrf = true; csrfChk.Unchecked += (_, _) => _disableCsrf = false;
+        var csrfHint = new TextBlock
+        {
+            Text = "酒馆默认开启此保护；同时开多个 127.0.0.1 页面会互相覆盖 Cookie 并提示 Invalid CSRF token。",
+            FontSize = 11.5,
+            TextWrapping = TextWrapping.Wrap,
+            Foreground = (Brush)FindResource("TextMutedBrush"),
+            Margin = new Thickness(23, 0, 0, 14),
+        };
+        p.Children.Add(g); p.Children.Add(r); p.Children.Add(t); p.Children.Add(csrfChk); p.Children.Add(csrfHint);
 
         var summary = new Border { Style = (Style)FindResource("CardBorder"), Background = (Brush)FindResource("BgCardBrush"), Margin = new Thickness(0, 0, 0, 14) };
         summary.Child = new TextBlock
@@ -291,7 +302,8 @@ public partial class NewProfileWizardWindow : Window
                 $"名称：{(string.IsNullOrWhiteSpace(_name) ? "(未填写)" : _name)}\n" +
                 $"端口：{_port}   |   来源：{_sourceId}   |   预设来源：{_presetSourceId}\n" +
                 $"启用拓展：{_selectedExts.Count} 个   |   同步 API：{(_syncApi ? $"是 ({_apiMode})" : "否")}\n" +
-                $"预设：{_selectedPresets.Count} 个   |   世界书：{_selectedWorlds.Count} 本   |   User：{_selectedPersonas.Count} 个   |   角色卡：{_selectedChars.Count} 张",
+                $"预设：{_selectedPresets.Count} 个   |   世界书：{_selectedWorlds.Count} 本   |   User：{_selectedPersonas.Count} 个   |   角色卡：{_selectedChars.Count} 张\n" +
+                $"CSRF 保护：{(_disableCsrf ? "关闭（允许多开）" : "开启（默认）")}",
             LineHeight = 24,
             FontSize = 13.5,
         };
@@ -361,6 +373,7 @@ public partial class NewProfileWizardWindow : Window
                 SyncGeneralSettings = _syncGeneral,
                 SyncRegex = _syncRegex,
                 SyncTavernHelperSettings = _syncTh,
+                DisableCsrfProtection = _disableCsrf,
             });
             DialogResult = true;
             Close();

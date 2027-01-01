@@ -86,6 +86,7 @@ public sealed class ProfileInfo
     public int Port { get; set; }
     public bool Listen { get; set; }
     public bool ExtensionsEnabled { get; set; } = true;
+    public bool DisableCsrfProtection { get; set; }
     public ProfileCounts Counts { get; set; } = new();
     public ProfileRuntime Runtime { get; set; } = new();
 }
@@ -226,6 +227,7 @@ public sealed class CreateProfileRequest
     public bool SyncGeneralSettings { get; set; }
     public bool SyncRegex { get; set; }
     public bool SyncTavernHelperSettings { get; set; }
+    public bool DisableCsrfProtection { get; set; }
 }
 
 public sealed class CreateProfileResult
@@ -260,6 +262,7 @@ public sealed class BroadcastRequest
     public bool SyncGeneralSettings { get; set; }
     public bool SyncRegex { get; set; }
     public bool SyncTavernHelperSettings { get; set; }
+    public bool DisableCsrfProtection { get; set; }
 }
 
 public sealed class QuickApiPushRequest

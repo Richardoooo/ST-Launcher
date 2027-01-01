@@ -54,6 +54,9 @@ public partial class MainWindow : Window
     private bool _consoleFollow = true;
     private bool _consoleOnlyErr;
     private string _consoleFilter = string.Empty;
+    private Border? _consoleCsrfBanner;
+    private readonly HashSet<string> _dismissedCsrfBannerIds = new(StringComparer.OrdinalIgnoreCase);
+    private string _csrfBatchStatus = string.Empty;
 
     // 批量分发状态
     private string _bcMode = "sync";
@@ -471,7 +474,7 @@ public partial class MainWindow : Window
         titleSp.Children.Add(titleRow);
         titleSp.Children.Add(new TextBlock
         {
-            Text = $"// {p.ProfileDir}{(string.IsNullOrWhiteSpace(p.Note) ? "" : $"   ·   {p.Note}")}",
+            Text = $"// {p.ProfileDir}{(p.DisableCsrfProtection ? "   ·   CSRF:关" : "")}{(string.IsNullOrWhiteSpace(p.Note) ? "" : $"   ·   {p.Note}")}",
             FontFamily = new System.Windows.Media.FontFamily("Cascadia Mono, Consolas"),
             FontSize = 12,
             Foreground = Res("TextMutedBrush"),
@@ -978,6 +981,7 @@ public partial class MainWindow : Window
         ConsoleHostGrid.RowDefinitions.Clear();
         ConsoleHostGrid.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
         ConsoleHostGrid.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
+        ConsoleHostGrid.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
         ConsoleHostGrid.RowDefinitions.Add(new RowDefinition { Height = new GridLength(1, GridUnitType.Star) });
 
         var p = _profiles.FirstOrDefault(x => x.Id == _consoleProfileId) ?? _profiles.FirstOrDefault();
@@ -1073,6 +1077,67 @@ public partial class MainWindow : Window
         Grid.SetRow(ctrlBar, 1);
         ConsoleHostGrid.Children.Add(ctrlBar);
 
+        // 2.5 CSRF 多开失效快捷提示条（检测到日志含 Invalid CSRF token 时自动显示）
+        var csrfBanner = new Border
+        {
+            Background = Res("WarnSoftBrush"),
+            BorderBrush = Res("WarnBrush"),
+            BorderThickness = new Thickness(0, 0, 0, 1),
+            Padding = new Thickness(16, 8, 16, 8),
+            Visibility = Visibility.Collapsed,
+        };
+        var csrfDock = new DockPanel();
+        var csrfActs = new StackPanel { Orientation = Orientation.Horizontal, VerticalAlignment = VerticalAlignment.Center };
+        if (!p.DisableCsrfProtection)
+        {
+            var fixCsrfBtn = MakeBtn("关闭此实例 CSRF 并重启", "PrimaryBtn", 0, 12, 4);
+            fixCsrfBtn.FontSize = 11.5;
+            fixCsrfBtn.Click += async (_, _) =>
+            {
+                if (p.Listen && MessageBox.Show(this, "该实例已开启对外监听（listen: true），关闭 CSRF 保护会降低安全性。\n确认仍要关闭并重启吗？", "安全提示", MessageBoxButton.YesNo, MessageBoxImage.Warning) != MessageBoxResult.Yes)
+                    return;
+                try
+                {
+                    _svc.UpdateProfile(p.Id, disableCsrfProtection: true);
+                    p.DisableCsrfProtection = true;
+                    _dismissedCsrfBannerIds.Remove(p.Id);
+                    _pm.GetConsole(p.Id).Clear();
+                    SetStatus($"已关闭 {p.DisplayName} 的 CSRF 保护，正在重启…");
+                    await RestartProfileAsync(p);
+                }
+                catch (Exception ex) { MessageBox.Show(this, ex.Message, "操作失败", MessageBoxButton.OK, MessageBoxImage.Error); }
+            };
+            csrfActs.Children.Add(fixCsrfBtn);
+        }
+        else
+        {
+            var restartNowBtn = MakeBtn("重启生效", "PrimaryBtn", 0, 12, 4);
+            restartNowBtn.FontSize = 11.5;
+            restartNowBtn.Click += async (_, _) => await RestartProfileAsync(p);
+            csrfActs.Children.Add(restartNowBtn);
+        }
+        var dismissCsrfBtn = MakeBtn("忽略", "BaseBtn", 6, 9, 4);
+        dismissCsrfBtn.FontSize = 11.5;
+        dismissCsrfBtn.Click += (_, _) => { _dismissedCsrfBannerIds.Add(p.Id); csrfBanner.Visibility = Visibility.Collapsed; };
+        csrfActs.Children.Add(dismissCsrfBtn);
+        DockPanel.SetDock(csrfActs, Dock.Right);
+        csrfDock.Children.Add(csrfActs);
+        csrfDock.Children.Add(new TextBlock
+        {
+            Text = p.DisableCsrfProtection
+                ? "提示 // 已关闭 CSRF 配置，重启此实例后即可消除 Invalid CSRF token 报错。"
+                : "提示 // 检测到 Invalid CSRF token（多开网页共用 127.0.0.1 Cookie 会互相覆盖）。纯本机使用可一键关闭保护并重启。",
+            Foreground = Res("WarnBrush"),
+            FontSize = 12,
+            VerticalAlignment = VerticalAlignment.Center,
+            TextWrapping = TextWrapping.Wrap,
+            Margin = new Thickness(0, 0, 12, 0),
+        });
+        csrfBanner.Child = csrfDock;
+        _consoleCsrfBanner = csrfBanner;
+        Grid.SetRow(csrfBanner, 2);
+        ConsoleHostGrid.Children.Add(csrfBanner);
+
         // 3. 只读托管终端输出区（护眼深色等宽，实时流追加）
         var doc = new FlowDocument { PagePadding = new Thickness(16, 14, 16, 14), LineHeight = 20 };
         var rtb = new RichTextBox
@@ -1095,7 +1160,7 @@ public partial class MainWindow : Window
             Child = rtb,
         };
         _consoleRtb = rtb;
-        Grid.SetRow(termFrame, 2);
+        Grid.SetRow(termFrame, 3);
         ConsoleHostGrid.Children.Add(termFrame);
 
         var session = _pm.GetConsole(p.Id);
@@ -1114,10 +1179,14 @@ public partial class MainWindow : Window
         doc.Blocks.Add(para);
 
         var lines = _pm.GetConsole(p.Id).Snapshot();
+        var sawCsrf = lines.Any(l => l.Text.Contains("Invalid CSRF token", StringComparison.OrdinalIgnoreCase));
         if (lines.Count == 0)
         {
             // 若重启了启动器或为外部运行，回填磁盘历史日志
             var (outLog, errLog) = ProcessManager.ReadLogs(p, _runtime.StDir, 150);
+            if (outLog.Contains("Invalid CSRF token", StringComparison.OrdinalIgnoreCase)
+                || errLog.Contains("Invalid CSRF token", StringComparison.OrdinalIgnoreCase))
+                sawCsrf = true;
             if (!string.IsNullOrWhiteSpace(outLog) || !string.IsNullOrWhiteSpace(errLog))
             {
                 AppendFormattedLine(para, new ConsoleLogLine { Timestamp = DateTime.Now, Stream = "sys", Text = $"[ATTACHED HISTORICAL LOG] {p.DisplayName} // 以下为磁盘历史输出" });
@@ -1143,6 +1212,11 @@ public partial class MainWindow : Window
             }
         }
 
+        if (_consoleCsrfBanner is not null)
+            _consoleCsrfBanner.Visibility = sawCsrf && !_dismissedCsrfBannerIds.Contains(p.Id)
+                ? Visibility.Visible
+                : Visibility.Collapsed;
+
         if (_consoleFollow) _consoleRtb.ScrollToEnd();
     }
 
@@ -1150,7 +1224,15 @@ public partial class MainWindow : Window
     {
         Dispatcher.BeginInvoke(() =>
         {
-            if (_consoleRtb is null || !PassesConsoleFilter(line)) return;
+            if (_consoleRtb is null) return;
+            if (_consoleCsrfBanner is not null
+                && !string.IsNullOrEmpty(_consoleProfileId)
+                && !_dismissedCsrfBannerIds.Contains(_consoleProfileId)
+                && line.Text.Contains("Invalid CSRF token", StringComparison.OrdinalIgnoreCase))
+            {
+                _consoleCsrfBanner.Visibility = Visibility.Visible;
+            }
+            if (!PassesConsoleFilter(line)) return;
             if (_consoleRtb.Document.Blocks.LastBlock is not Paragraph para)
             {
                 para = new Paragraph { Margin = new Thickness(0) };
@@ -1739,6 +1821,65 @@ public partial class MainWindow : Window
         verCard.Child = verDock;
         wrap.Children.Add(verCard);
 
+        // 多开兼容性（CSRF 保护）
+        var csrfDisabledCount = _profiles.Count(x => x.DisableCsrfProtection);
+        var csrfListenCount = _profiles.Count(x => x.Listen);
+        var csrfCard = new Border { Style = (Style)FindResource("CardBorder"), Margin = new Thickness(0, 0, 0, 16) };
+        var csrfSp = new StackPanel();
+        csrfSp.Children.Add(new TextBlock { Text = "多开兼容性（CSRF 保护）", FontSize = 15, FontWeight = FontWeights.Bold, Margin = new Thickness(0, 0, 0, 6) });
+        csrfSp.Children.Add(new TextBlock
+        {
+            Text = $"酒馆默认开启 CSRF 保护。同一个浏览器同时打开多个 127.0.0.1 页面时，Cookie 会互相覆盖并报错 Invalid CSRF token。当前 {csrfDisabledCount}/{_profiles.Count} 个实例已关闭保护（改后需重启生效）。",
+            FontSize = 12,
+            Foreground = Res("TextSubBrush"),
+            TextWrapping = TextWrapping.Wrap,
+            LineHeight = 19,
+            Margin = new Thickness(0, 0, 0, 12),
+        });
+        var csrfBtnRow = new WrapPanel();
+        var offLocalBtn = MakeBtn("关闭纯本机实例 CSRF", "BaseBtn", 0, 14, 6);
+        offLocalBtn.Click += (_, _) =>
+        {
+            var skipNote = csrfListenCount > 0 ? $"（会自动跳过 {csrfListenCount} 个对外监听 listen: true 的实例）" : "";
+            if (MessageBox.Show(this, $"确认关闭所有纯本机实例的 CSRF 保护{skipNote}？\n修改前会自动备份 config.yaml，重启对应实例后生效。", "批量关闭 CSRF", MessageBoxButton.YesNo, MessageBoxImage.Question) != MessageBoxResult.Yes) return;
+            SafeRun(() =>
+            {
+                var res = _svc.SetCsrfProtectionBatch(disableCsrf: true, skipListening: true);
+                _csrfBatchStatus = string.Join(" · ", res.Select(r => $"{r.DisplayName}:{r.Message}"));
+                SetStatus("已批量更新纯本机实例 CSRF 配置");
+                RefreshAll();
+            });
+        };
+        var onAllBtn = MakeBtn("恢复全部 CSRF 保护", "BaseBtn", 8, 14, 6);
+        onAllBtn.Click += (_, _) =>
+        {
+            if (MessageBox.Show(this, "确认恢复所有实例的 CSRF 保护（disableCsrfProtection: false）？\n修改前会自动备份 config.yaml，重启对应实例后生效。", "批量恢复 CSRF", MessageBoxButton.YesNo, MessageBoxImage.Question) != MessageBoxResult.Yes) return;
+            SafeRun(() =>
+            {
+                var res = _svc.SetCsrfProtectionBatch(disableCsrf: false, skipListening: false);
+                _csrfBatchStatus = string.Join(" · ", res.Select(r => $"{r.DisplayName}:{r.Message}"));
+                SetStatus("已批量恢复 CSRF 保护配置");
+                RefreshAll();
+            });
+        };
+        csrfBtnRow.Children.Add(offLocalBtn);
+        csrfBtnRow.Children.Add(onAllBtn);
+        csrfSp.Children.Add(csrfBtnRow);
+        if (!string.IsNullOrEmpty(_csrfBatchStatus))
+        {
+            csrfSp.Children.Add(new TextBlock
+            {
+                Text = _csrfBatchStatus,
+                FontFamily = new System.Windows.Media.FontFamily("Cascadia Mono, Consolas"),
+                FontSize = 11.5,
+                Foreground = Res("TextMutedBrush"),
+                TextWrapping = TextWrapping.Wrap,
+                Margin = new Thickness(0, 10, 0, 0),
+            });
+        }
+        csrfCard.Child = csrfSp;
+        wrap.Children.Add(csrfCard);
+
         // 启动器偏好
         var prefCard = new Border { Style = (Style)FindResource("CardBorder") };
         var ps = new StackPanel();
@@ -1977,7 +2118,8 @@ public partial class MainWindow : Window
             (BtnNewProfile, "02", "在这里新建第 1 个独立 Profile", "新 Profile 与主档共用同一个引擎，但角色卡、世界书、预设与聊天完全隔离；端口会自动避开冲突，拓展默认勾选酒馆助手 + 提示词模板。", "right"),
             (_tourLaunchTarget, "03", "一键启动当前实例", "点击启动按钮，会在后台无黑框拉起 SillyTavern；酒馆自身就绪后会自动打开页面，也可随时点「打开酒馆 ↗」重新打开。", "below-left"),
             (NavConsole, "04", "托管终端", "启动后的 STDOUT / STDERR / 退出码都会实时汇聚到这里，支持关键字搜索、仅看错误与一键复制。", "right"),
-            (BtnHelp, "05", "随时重播引导与使用指南", "以后想往所有 Profile 群发预设或新 API Key，去「03 批量分发」；随时点右上角「?」可再次播放引导。", "below-left"),
+            (NavSettings, "05", "多开报错 Invalid CSRF token？", "这是最常见的情况：同一个浏览器同时开多个 127.0.0.1 页面会互相覆盖 Cookie。纯本机使用可以在「编辑」或「06 导入与设置」里关闭 CSRF 保护并重启；终端看到报错也会提示一键处理。", "right"),
+            (BtnHelp, "06", "随时重播引导与使用指南", "以后想往所有 Profile 群发预设或新 API Key，去「03 批量分发」；随时点右上角「?」可再次播放引导。", "below-left"),
         };
 
         if (_tourStep >= steps.Count) { EndGuidedTour(); return; }
@@ -2030,8 +2172,8 @@ public partial class MainWindow : Window
         }
 
         // 4. 说明浮标卡片（完全跟随当前浅色/暗色主题）
-        const double cardW = 340;
-        const double cardH = 166;
+        const double cardW = 350;
+        const double cardH = 192;
         var card = new Border
         {
             Width = cardW,

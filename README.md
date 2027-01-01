@@ -51,6 +51,13 @@ dotnet build STLauncher.sln
 dotnet publish src/STLauncher.App -c Release -r win-x64 --no-self-contained -o publish/win-x64
 ```
 
+## 常见问题：多开提示 `Invalid CSRF token`
+
+SillyTavern 默认开启 CSRF 保护（`config.yaml` 中 `disableCsrfProtection: false`）。同一个浏览器访问多个 `127.0.0.1:<端口>` 时，Cookie 会互相覆盖，切回旧页面就会报 `ForbiddenError: Invalid CSRF token`。
+
+- **纯本机使用（`listen: false`）**：可在「编辑」实例、新建向导第 8 步，或 `06 导入与设置` 中关闭 CSRF 保护（重启实例生效）。`02 托管终端` 检测到该报错时也会给出快捷处理提示。
+- **对外监听（`listen: true`）**：不建议关闭 CSRF 保护。
+
 ## 安全与隐私原则
 
 - 与用户原有 SillyTavern 完全解耦，支持在全新工作区中以「引用路径」或「复制导入」方式接入任意 SillyTavern 本体。
